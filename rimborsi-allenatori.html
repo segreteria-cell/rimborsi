@@ -128,6 +128,7 @@
   </div>
 
   <div style="background:#fff;padding:0 16px;margin-top:-4px;">
+    <div id="home-contratto-banner" style="display:none;margin:16px 0 14px;padding:12px 14px;border-radius:12px;background:var(--amber-pale);color:#92400E;font-size:13px;line-height:1.45;"></div>
 
     <div onclick="showSezione('rimborsi')" style="background:#fff;border:1.5px solid var(--border);border-radius:16px;padding:18px 20px;display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;box-shadow:var(--shadow);cursor:pointer;">
       <div>
@@ -1138,9 +1139,13 @@ async function loadAdminHomeKPI() {
     ]);
     const a = document.getElementById('admin-kpi-attesa'); if (a) a.textContent = attesa || '0';
     const p = document.getElementById('admin-kpi-pagare'); if (p) p.textContent = pagare || '0';
-    const al = document.getElementById('admin-kpi-allenatori'); if (al) al.textContent = allenatori || '0';
+    const stagioniK = await getStagioni();
+    const contrattiK = await getContratti(true);
+    const organicoK = contrattiK.perStagione[stagioneCorrente(stagioniK)];
+    const nAllenatori = organicoK ? organicoK.size : (allenatori || 0);
+    const al = document.getElementById('admin-kpi-allenatori'); if (al) al.textContent = nAllenatori;
     const bg = document.getElementById('admin-badge-gestione');
-    if (bg) bg.textContent = `${allenatori||0} allenatori · ${gare||0} gare attive`;
+    if (bg) bg.textContent = `${nAllenatori} allenatori · ${gare||0} gare attive`;
   } catch(e) {}
 }
 
@@ -1339,8 +1344,12 @@ async function loadCompensi() {
     const annoPrecedente = oggi.getMonth() === 0 ? annoCorrente-1 : annoCorrente;
     const mesiDaDichiarare = new Set();
     (mesiConCompensi||[]).forEach(m => mesiDaDichiarare.add(`${m.anno}-${m.mese}`));
-    mesiDaDichiarare.add(`${annoPrecedente}-${mesePrecedente}`);
-    if (oggi.getDate() >= 25) {
+    const stagioniD = await getStagioni();
+    const contrattiD = await getContratti(true);
+    if (meseCoperto(currentUser.id, annoPrecedente, mesePrecedente, stagioniD, contrattiD)) {
+      mesiDaDichiarare.add(`${annoPrecedente}-${mesePrecedente}`);
+    }
+    if (oggi.getDate() >= 25 && meseCoperto(currentUser.id, annoCorrente, oggi.getMonth()+1, stagioniD, contrattiD)) {
       mesiDaDichiarare.add(`${annoCorrente}-${oggi.getMonth()+1}`);
     }
 
@@ -2563,10 +2572,19 @@ async function loadHome() {
    .select('mese').eq('allenatore_id', currentUser.id).eq('anno', annoCorrente);
     const mesiGiaFirmati = new Set((dichPendenti||[]).map(d => d.mese));
 
+    // Dopo la fine del contratto la dichiarazione serve solo se ci sono compensi nel mese
+    const stagioniH = await getStagioni();
+    const contrattiH = await getContratti(true);
+    renderBannerContratto(stagioniH, contrattiH);
+    const { data: compensiH } = await sb.from('compensi')
+   .select('mese').eq('allenatore_id', currentUser.id).eq('anno', annoCorrente);
+    const mesiConCompensoH = new Set((compensiH||[]).map(c => c.mese));
+
     let nFirmare = 0;
     for (let m = 1; m <= 12; m++) {
    const dataDisp = new Date(annoCorrente, m - 1, 25); // 25 del mese m
-   if (oggi >= dataDisp && !mesiGiaFirmati.has(m)) {
+   const dovuta = meseCoperto(currentUser.id, annoCorrente, m, stagioniH, contrattiH) || mesiConCompensoH.has(m);
+   if (oggi >= dataDisp && !mesiGiaFirmati.has(m) && dovuta) {
     nFirmare++;
    }
     }
@@ -2726,6 +2744,166 @@ function infoStagioneGara(g, stagioni, oggi) {
   return { visibile: false, tardiva: null };
 }
 
+// ===== ORGANICO E CONTRATTI =====
+// Un contratto è la coppia allenatore + stagione (tabella contratti_allenatori):
+// le date 1/10 → 30/09 sono quelle della stagione in tariffe_km.
+// Regola di sicurezza: se la tabella non è disponibile, o la stagione non ha ancora
+// un organico impostato, nessuno viene bloccato. I dati storici non si toccano mai.
+let _contrattiCache = null;
+let stagioneOrganicoSel = null;
+
+async function getContratti(force) {
+  if (_contrattiCache && !force) return _contrattiCache;
+  try {
+    const { data, error } = await sb.from('contratti_allenatori').select('allenatore_id, stagione');
+    if (error) {
+      console.warn('[contratti]', error.message);
+      return _contrattiCache || { disponibile: false, perStagione: {} };
+    }
+    const perStagione = {};
+    (data || []).forEach(function(c) {
+      if (!perStagione[c.stagione]) perStagione[c.stagione] = new Set();
+      perStagione[c.stagione].add(c.allenatore_id);
+    });
+    _contrattiCache = { disponibile: true, perStagione: perStagione };
+    return _contrattiCache;
+  } catch (e) {
+    console.warn('[contratti] eccezione', e);
+    return _contrattiCache || { disponibile: false, perStagione: {} };
+  }
+}
+
+function haContratto(allenatoreId, stagione, contratti) {
+  if (!contratti || !contratti.disponibile || !stagione) return true;
+  const organico = contratti.perStagione[stagione];
+  if (!organico) return true;
+  return organico.has(allenatoreId);
+}
+
+function dataCoperta(allenatoreId, dataStr, stagioni, contratti) {
+  return haContratto(allenatoreId, stagioneDiData(dataStr, stagioni), contratti);
+}
+
+function meseCoperto(allenatoreId, anno, mese, stagioni, contratti) {
+  return dataCoperta(allenatoreId, anno + '-' + String(mese).padStart(2, '0') + '-15', stagioni, contratti);
+}
+
+function inOrganicoOggi(allenatoreId, stagioni, contratti) {
+  return haContratto(allenatoreId, stagioneCorrente(stagioni), contratti);
+}
+
+async function fuoriOrganicoOggi() {
+  const stagioni = await getStagioni();
+  const contratti = await getContratti(true);
+  return !inOrganicoOggi(currentUser.id, stagioni, contratti);
+}
+
+function ultimoContratto(allenatoreId, stagioni, contratti) {
+  return (stagioni || []).find(function(st) {
+    const organico = contratti && contratti.perStagione[st.stagione];
+    return !!organico && organico.has(allenatoreId);
+  }) || null;
+}
+
+function dataIT(iso) {
+  const p = String(iso || '').slice(0, 10).split('-');
+  return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : '—';
+}
+
+function renderBannerContratto(stagioni, contratti) {
+  const el = document.getElementById('home-contratto-banner');
+  if (!el) return;
+  if (inOrganicoOggi(currentUser.id, stagioni, contratti)) { el.style.display = 'none'; return; }
+  const ult = ultimoContratto(currentUser.id, stagioni, contratti);
+  el.innerHTML = ult
+    ? '<b>Il tuo contratto si è concluso il ' + dataIT(ult.data_fine) + '.</b> Puoi consultare rimborsi, compensi e dichiarazioni. Puoi inviare nuove richieste solo per le gare della stagione ' + ult.stagione + ', entro la data limite.'
+    : '<b>Non risulti nell\'organico della stagione in corso.</b> Se è un errore, contatta la segreteria.';
+  el.style.display = 'block';
+}
+
+function testoContratto(al, stagioni, contratti) {
+  const ult = ultimoContratto(al.id, stagioni, contratti);
+  if (!ult) return 'Nessun contratto registrato';
+  return (ult.data_fine < oggiISO() ? 'Contratto concluso il ' : 'Contratto fino al ') + dataIT(ult.data_fine) + ' (stagione ' + ult.stagione + ')';
+}
+
+function barraOrganicoHtml(stagioni, selezionata, contratti) {
+  const corrente = stagioneCorrente(stagioni);
+  const st = (stagioni || []).find(function(x) { return x.stagione === selezionata; });
+  if (!st) return '';
+  let opts = '';
+  stagioni.forEach(function(x) {
+    opts += '<option value="' + x.stagione + '"' + (x.stagione === selezionata ? ' selected' : '') + '>Organico ' + x.stagione + (x.stagione === corrente ? ' (in corso)' : '') + '</option>';
+  });
+  const idx = stagioni.indexOf(st);
+  const precedente = stagioni[idx + 1] || null;
+  const nAttuale = (contratti.perStagione[selezionata] || new Set()).size;
+  const nPrecedente = precedente ? (contratti.perStagione[precedente.stagione] || new Set()).size : 0;
+  let rinnovo = '';
+  if (precedente && nPrecedente > 0 && nAttuale < nPrecedente / 2) {
+    rinnovo = '<div style="margin-top:10px;padding:10px;border-radius:10px;background:var(--amber-pale);color:#92400E;font-size:12px;">' +
+      (nAttuale === 0 ? 'L\'organico ' + selezionata + ' non è ancora impostato: finché resta vuoto, l\'app non applica limiti per questa stagione.' : 'L\'organico ' + selezionata + ' è quasi vuoto.') +
+      '<button class="btn btn-sm btn-primary" style="margin-top:8px;" onclick="rinnovaOrganico(\'' + precedente.stagione + '\',\'' + selezionata + '\')">🔁 Rinnova da ' + precedente.stagione + ' (' + nPrecedente + ')</button></div>';
+  }
+  return '<div style="background:var(--white);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:14px;">' +
+    '<select onchange="cambiaStagioneOrganico(this.value)" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:8px;font-size:14px;font-weight:600;background:var(--bg);">' + opts + '</select>' +
+    '<div style="font-size:11px;color:var(--muted);margin-top:6px;">Contratti dal ' + dataIT(st.data_inizio) + ' al ' + dataIT(st.data_fine) + '</div>' +
+    rinnovo + '</div>';
+}
+
+function cardFuoriOrganicoHtml(al, stagione, stagioni, contratti) {
+  const nome = (al.cognome || '') + ' ' + (al.nome || '');
+  const nomeJs = nome.replace(/'/g, "\\'");
+  return '<div class="admin-card" style="margin-bottom:10px;">' +
+    '<div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;">' +
+      avatarHtml(al.nome, al.cognome, al.foto_url, 36, 'var(--muted)') +
+      '<div style="flex:1;min-width:0;">' +
+        '<div style="font-size:14px;font-weight:700;color:var(--navy);">' + nome + '</div>' +
+        '<div style="font-size:12px;color:var(--muted);margin-top:2px;">' + testoContratto(al, stagioni, contratti) + '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+      '<button class="btn btn-sm btn-secondary" onclick="impostaContratto(\'' + al.id + '\',\'' + stagione + '\',true,\'' + nomeJs + '\')">➕ Aggiungi a ' + stagione + '</button>' +
+      '<button class="btn btn-sm" style="background:var(--amber);color:white;border:none;" onclick="impersonaAllenatore(\'' + al.id + '\')">👁️ Accedi come</button>' +
+    '</div></div>';
+}
+
+function cambiaStagioneOrganico(v) {
+  stagioneOrganicoSel = v;
+  loadGestioneContent('allenatori');
+}
+
+async function sincronizzaPushOrganico() {
+  const { error } = await sb.rpc('sincronizza_push_organico');
+  if (error) console.warn('[organico] sincronizzazione notifiche', error.message);
+}
+
+async function impostaContratto(allenatoreId, stagione, inOrganico, nome) {
+  const domanda = inOrganico
+    ? 'Aggiungere ' + nome + ' all\'organico ' + stagione + '?'
+    : 'Togliere ' + nome + ' dall\'organico ' + stagione + '?\n\nLo storico resta consultabile. Non potrà inviare richieste per le gare di questa stagione e non riceverà più promemoria.';
+  if (!confirm(domanda)) return;
+  const q = sb.from('contratti_allenatori');
+  const { error } = inOrganico
+    ? await q.insert({ allenatore_id: allenatoreId, stagione: stagione })
+    : await q.delete().eq('allenatore_id', allenatoreId).eq('stagione', stagione);
+  if (error) { alert('Errore: ' + error.message); return; }
+  await sincronizzaPushOrganico();
+  loadGestioneContent('allenatori');
+}
+
+async function rinnovaOrganico(daStagione, aStagione) {
+  const contratti = await getContratti(true);
+  const ids = Array.from(contratti.perStagione[daStagione] || []);
+  if (!ids.length) return;
+  if (!confirm('Copiare ' + ids.length + ' allenatori dall\'organico ' + daStagione + ' al ' + aStagione + '?\n\nPoi potrai togliere chi non ha rinnovato.')) return;
+  const righe = ids.map(function(id) { return { allenatore_id: id, stagione: aStagione }; });
+  const { error } = await sb.from('contratti_allenatori').upsert(righe, { onConflict: 'allenatore_id,stagione', ignoreDuplicates: true });
+  if (error) { alert('Errore: ' + error.message); return; }
+  await sincronizzaPushOrganico();
+  loadGestioneContent('allenatori');
+}
+
 function barraStagioneHtml(stagioni, selezionata, onchange, nota) {
   if (!stagioni || !stagioni.length) return '';
   const corrente = stagioneCorrente(stagioni);
@@ -2846,6 +3024,7 @@ async function loadGare() {
 
     // Filtro stagione: solo gare della stagione in corso/futura + stagione chiusa entro la data limite
     const stagioniG = await getStagioni(true);
+    const contrattiG = await getContratti(true);
     const oggiG = oggiISO();
     const inCorso = [];
     const tardive = [];
@@ -2853,6 +3032,7 @@ async function loadGare() {
     lista.forEach(g => {
       const info = infoStagioneGara(g, stagioniG, oggiG);
       if (!info.visibile) return;
+      if (!dataCoperta(currentUser.id, g.data, stagioniG, contrattiG)) return;
       if (info.tardiva) { tardive.push(g); stagioneTardiva = info.tardiva; }
       else inCorso.push(g);
     });
@@ -2879,7 +3059,9 @@ async function loadGare() {
       html += '</optgroup>';
     }
     if (!inCorso.length && !tardive.length) {
-      html = '<option value="">Nessuna gara disponibile per la stagione in corso</option>';
+      html = inOrganicoOggi(currentUser.id, stagioniG, contrattiG)
+        ? '<option value="">Nessuna gara disponibile per la stagione in corso</option>'
+        : '<option value="">Nessuna gara disponibile: nessun contratto per la stagione in corso</option>';
     }
     sel.innerHTML = html;
 
@@ -3811,16 +3993,29 @@ async function loadGestioneContent(tab) {
     const oggi = new Date();
     const mesiNomi = ['','Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
 
-    const [{ data: allenatori }, { data: tuttiDich }, { data: tuttiCompensi }] = await Promise.all([
+    const stagioniOrg = await getStagioni();
+    const contrattiOrg = await getContratti(true);
+    if (!stagioneOrganicoSel) stagioneOrganicoSel = stagioneCorrente(stagioniOrg);
+    const stagioneOrg = stagioneOrganicoSel;
+    const organicoAttivo = contrattiOrg.disponibile && !!stagioneOrg;
+    const stOrg = stagioniOrg.find(x => x.stagione === stagioneOrg);
+
+    const [{ data: tuttiAllenatori }, { data: tuttiDich }, { data: tuttiCompensi }] = await Promise.all([
    sb.from('profili').select('*').eq('ruolo','allenatore').order('cognome', { ascending: true }),
    sb.from('dichiarazioni_compensi').select('*').eq('anno', annoCorrente).order('mese', { ascending: true }),
    sb.from('compensi').select('allenatore_id, mese, anno').eq('anno', annoCorrente)
     ]);
 
-    if (!allenatori || !allenatori.length) {
+    if (!tuttiAllenatori || !tuttiAllenatori.length) {
    el.innerHTML = '<div class="empty"><div class="empty-icon">👥</div><div class="empty-text">Nessun allenatore registrato</div></div>';
    return;
     }
+
+    const setOrganico = contrattiOrg.perStagione[stagioneOrg] || new Set();
+    const allenatori = organicoAttivo ? tuttiAllenatori.filter(a => setOrganico.has(a.id)) : tuttiAllenatori;
+    const fuoriOrganico = organicoAttivo ? tuttiAllenatori.filter(a => !setOrganico.has(a.id)) : [];
+    const avvisoOrganico = contrattiOrg.disponibile ? '' :
+      '<div class="alert alert-error" style="margin-bottom:14px;">Gestione organico non attiva: esegui lo script SQL su Supabase.</div>';
 
     const dichPerAl = {};
     (tuttiDich||[]).forEach(d => {
@@ -3845,8 +4040,10 @@ async function loadGestioneContent(tab) {
     }).length;
 
     el.innerHTML = `
+   ${avvisoOrganico}
+   ${organicoAttivo ? barraOrganicoHtml(stagioniOrg, stagioneOrg, contrattiOrg) : ''}
    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:16px;">
-    <div class="stat-mini aqua"><div class="stat-mini-num">${totale}</div><div class="stat-mini-label">Totale</div></div>
+    <div class="stat-mini aqua"><div class="stat-mini-num">${totale}</div><div class="stat-mini-label">In organico</div></div>
     <div class="stat-mini" style="background:var(--amber-pale);"><div class="stat-mini-num" style="color:#92400E;">${conDichMancante}</div><div class="stat-mini-label" style="color:#92400E;">Dich. mancanti</div></div>
     <div class="stat-mini" style="background:var(--red-pale);"><div class="stat-mini-num" style="color:var(--red);">${incompleti}</div><div class="stat-mini-label" style="color:var(--red);">Incompleti</div></div>
    </div>
@@ -3910,6 +4107,7 @@ async function loadGestioneContent(tab) {
       <div style="flex:1;min-width:0;">
        <div style="font-size:15px;font-weight:700;color:var(--navy);">${al.cognome} ${al.nome}</div>
        <div style="font-size:12px;color:var(--muted);margin-top:2px;">${al.email}</div>
+       ${organicoAttivo && stOrg ? '<div style="font-size:12px;color:var(--aqua-dark);font-weight:600;margin-top:2px;">📄 ' + dataIT(stOrg.data_inizio) + ' → ' + dataIT(stOrg.data_fine) + '</div>' : ''}
       </div>
       ${badgeHtml}
      </div>
@@ -3945,12 +4143,14 @@ async function loadGestioneContent(tab) {
        <div style="display:none;padding:0 12px;">${righeHtml}</div>
       </div>
      </div>` : ''}
-     <div style="display:flex;gap:8px;">
+     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button class="btn btn-sm btn-secondary" onclick="openModalModificaAllenatore('${al.id}','${(al.nome||'').replace(/'/g,"\\'")}','${(al.cognome||'').replace(/'/g,"\\'")}','${(al.email||'').replace(/'/g,"\\'")}','${(al.telefono||'').replace(/'/g,"\\'")}')">✏️ Modifica</button>
       <button class="btn btn-sm" style="background:var(--amber);color:white;border:none;" onclick="impersonaAllenatore('${al.id}')">👁️ Accedi come</button>
+      ${organicoAttivo ? '<button class="btn btn-sm btn-secondary" onclick="impostaContratto(\'' + al.id + '\',\'' + stagioneOrg + '\',false,\'' + ((al.cognome||'') + ' ' + (al.nome||'')).replace(/'/g,"\\'") + '\')">🚪 Togli da organico</button>' : ''}
      </div>
     </div>`;
-   }).join('')}`;
+   }).join('')}
+   ${fuoriOrganico.length ? '<details style="margin-top:18px;"><summary style="font-size:14px;font-weight:700;color:var(--navy);cursor:pointer;padding:8px 0;">Fuori organico ' + stagioneOrg + ' (' + fuoriOrganico.length + ')</summary><div style="margin-top:10px;">' + fuoriOrganico.map(a => cardFuoriOrganicoHtml(a, stagioneOrg, stagioniOrg, contrattiOrg)).join('') + '</div></details>' : ''}`;
     return;
   }
 
@@ -4535,6 +4735,9 @@ async function compensiAdminTab(tab) {
   const { data: allenatori } = await sb.from('profili').select('*').eq('ruolo','allenatore').order('cognome');
   const { data: tutti } = await sb.from('compensi').select('*').eq('anno', anno);
   const { data: esterni } = await sb.from('compensi_esterni').select('*').eq('anno', anno);
+  const stagioniC = await getStagioni();
+  const contrattiC = await getContratti(true);
+  const meseDovuto = (a, m) => meseCoperto(a.id, anno, m, stagioniC, contrattiC) || (tutti||[]).some(c => c.allenatore_id === a.id && c.mese === m);
 
   if (tab === 'importa') {
     if (importaTipo === 'esterni') { renderImportEsterni(el); return; }
@@ -4584,7 +4787,7 @@ async function compensiAdminTab(tab) {
     <div class="field"><label>Allenatore</label>
      <select id="ca-allenatore" onchange="aggiornaSoglieAdmin(this.value)">
       <option value="">Seleziona...</option>
-      ${(allenatori||[]).map(a => `<option value="${a.id}">${a.cognome} ${a.nome}</option>`).join('')}
+      ${(allenatori||[]).map(a => `<option value="${a.id}">${a.cognome} ${a.nome}${inOrganicoOggi(a.id, stagioniC, contrattiC) ? '' : ' (fuori organico)'}</option>`).join('')}
      </select>
     </div>
     <div id="ca-soglie-info" style="margin-bottom:12px;"></div>
@@ -4648,12 +4851,12 @@ async function compensiAdminTab(tab) {
 
     const dichMese = (tutteDich||[]).filter(d => d.mese === meseVis);
     const presentati = new Set(dichMese.map(d => d.allenatore_id));
-    const mancanti = (allenatori||[]).filter(a => !presentati.has(a.id));
+    const mancanti = (allenatori||[]).filter(a => !presentati.has(a.id) && meseDovuto(a, meseVis));
 
     const mesiConDich = new Set((tutteDich||[]).map(d => d.mese));
     const selettoreMesi = Array.from({length:12},(_,i)=>i+1).map(m => {
    const count = (tutteDich||[]).filter(d=>d.mese===m).length;
-   const totAll = (allenatori||[]).length;
+   const totAll = (allenatori||[]).filter(a => meseDovuto(a, m)).length;
    const isActive = m === meseVis;
    const color = count === 0 ? '#ccc' : count < totAll ? 'var(--orange)' : 'var(--green)';
    return '<button onclick="window.dichMeseSelezionato=' + m + ';compensiAdminTab(\'dichiarazioni\')" style="padding:6px 10px;border-radius:8px;border:1.5px solid ' + (isActive?'var(--blue)':'var(--border)') + ';background:' + (isActive?'var(--blue)':'white') + ';color:' + (isActive?'white':'var(--text)') + ';font-size:12px;font-weight:' + (isActive?'700':'400') + ';cursor:pointer;position:relative;">' +
@@ -4704,7 +4907,7 @@ async function compensiAdminTab(tab) {
    '</div></div></div>';
 
     el.innerHTML = seletoreAnnoHtml +
-   (allenatori||[]).map((al, idx) => {
+   (allenatori||[]).filter(al => inOrganicoOggi(al.id, stagioniC, contrattiC) || (tutti||[]).some(c => c.allenatore_id === al.id) || (esterni||[]).some(c => c.allenatore_id === al.id)).map((al, idx) => {
     const compAl = (tutti||[]).filter(c => c.allenatore_id === al.id).sort((a,b) => b.mese - a.mese);
     const compExt = (esterni||[]).filter(c => c.allenatore_id === al.id);
     const totSN = compAl.reduce((s,c) => s+c.lordo, 0);
@@ -4905,10 +5108,13 @@ async function loadAdminContent(tab) {
   }
 
   if (tab === 'allenatori') {
-    const { data } = await sb.from('profili')
+    const { data: tuttiProfili } = await sb.from('profili')
    .select('*')
    .eq('ruolo', 'allenatore')
    .order('cognome', { ascending: true });
+    const stagioniL = await getStagioni();
+    const contrattiL = await getContratti(true);
+    const data = (tuttiProfili || []).filter(a => inOrganicoOggi(a.id, stagioniL, contrattiL));
 
     if (!data || data.length === 0) {
    el.innerHTML = '<div class="empty"><div class="empty-icon">👥</div><div class="empty-text">Nessun allenatore registrato</div></div>';
@@ -6186,6 +6392,7 @@ function urlBase64ToUint8Array(base64String) {
 }
 
 async function inizializzaPush() {
+  if (await fuoriOrganicoOggi()) return;
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const isStandalone = window.navigator.standalone === true;
 
@@ -6241,6 +6448,7 @@ async function richiediPermessoNotifiche() {
 
 async function registraSubscription() {
   try {
+    if (await fuoriOrganicoOggi()) return;
     const reg = await navigator.serviceWorker.ready;
     const sub = await reg.pushManager.subscribe({
       userVisibleOnly: true,
