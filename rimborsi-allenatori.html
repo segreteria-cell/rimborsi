@@ -2755,21 +2755,27 @@ let stagioneOrganicoSel = null;
 async function getContratti(force) {
   if (_contrattiCache && !force) return _contrattiCache;
   try {
-    const { data, error } = await sb.from('contratti_allenatori').select('allenatore_id, stagione');
+    const { data, error } = await sb.from('contratti_allenatori').select('*');
     if (error) {
       console.warn('[contratti]', error.message);
-      return _contrattiCache || { disponibile: false, perStagione: {} };
+      return _contrattiCache || { disponibile: false, perStagione: {}, soloRimborsi: {} };
     }
     const perStagione = {};
+    const soloRimborsi = {};
     (data || []).forEach(function(c) {
       if (!perStagione[c.stagione]) perStagione[c.stagione] = new Set();
       perStagione[c.stagione].add(c.allenatore_id);
+      if (c.tipo === 'solo_rimborsi') {
+        if (!soloRimborsi[c.stagione]) soloRimborsi[c.stagione] = new Set();
+        soloRimborsi[c.stagione].add(c.allenatore_id);
+      }
     });
-    _contrattiCache = { disponibile: true, perStagione: perStagione };
+    const conTipo = (data || []).some(function(c) { return 'tipo' in c; });
+    _contrattiCache = { disponibile: true, perStagione: perStagione, soloRimborsi: soloRimborsi, conTipo: conTipo };
     return _contrattiCache;
   } catch (e) {
     console.warn('[contratti] eccezione', e);
-    return _contrattiCache || { disponibile: false, perStagione: {} };
+    return _contrattiCache || { disponibile: false, perStagione: {}, soloRimborsi: {} };
   }
 }
 
@@ -2784,18 +2790,27 @@ function dataCoperta(allenatoreId, dataStr, stagioni, contratti) {
   return haContratto(allenatoreId, stagioneDiData(dataStr, stagioni), contratti);
 }
 
+function soloRimborsiStagione(allenatoreId, stagione, contratti) {
+  const solo = contratti && contratti.soloRimborsi && contratti.soloRimborsi[stagione];
+  return !!solo && solo.has(allenatoreId);
+}
+
+// Mese per cui è dovuta la dichiarazione: serve un contratto vero per quella stagione
 function meseCoperto(allenatoreId, anno, mese, stagioni, contratti) {
-  return dataCoperta(allenatoreId, anno + '-' + String(mese).padStart(2, '0') + '-15', stagioni, contratti);
+  const stagione = stagioneDiData(anno + '-' + String(mese).padStart(2, '0') + '-15', stagioni);
+  return haContratto(allenatoreId, stagione, contratti) && !soloRimborsiStagione(allenatoreId, stagione, contratti);
 }
 
 function inOrganicoOggi(allenatoreId, stagioni, contratti) {
   return haContratto(allenatoreId, stagioneCorrente(stagioni), contratti);
 }
 
-async function fuoriOrganicoOggi() {
+// I promemoria riguardano le dichiarazioni: niente push fuori organico o con "solo rimborsi"
+async function senzaPromemoria() {
   const stagioni = await getStagioni();
   const contratti = await getContratti(true);
-  return !inOrganicoOggi(currentUser.id, stagioni, contratti);
+  return !inOrganicoOggi(currentUser.id, stagioni, contratti)
+    || soloRimborsiStagione(currentUser.id, stagioneCorrente(stagioni), contratti);
 }
 
 function ultimoContratto(allenatoreId, stagioni, contratti) {
@@ -2863,7 +2878,8 @@ function cardFuoriOrganicoHtml(al, stagione, stagioni, contratti) {
       '</div>' +
     '</div>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-      '<button class="btn btn-sm btn-secondary" onclick="impostaContratto(\'' + al.id + '\',\'' + stagione + '\',true,\'' + nomeJs + '\')">➕ Aggiungi a ' + stagione + '</button>' +
+      '<button class="btn btn-sm btn-secondary" onclick="impostaContratto(\'' + al.id + '\',\'' + stagione + '\',true,\'' + nomeJs + '\')">➕ Con contratto ' + stagione + '</button>' +
+      '<button class="btn btn-sm btn-secondary" onclick="impostaContratto(\'' + al.id + '\',\'' + stagione + '\',true,\'' + nomeJs + '\',\'solo_rimborsi\')">🧾 Solo rimborsi</button>' +
       '<button class="btn btn-sm" style="background:var(--amber);color:white;border:none;" onclick="impersonaAllenatore(\'' + al.id + '\')">👁️ Accedi come</button>' +
     '</div></div>';
 }
@@ -2878,15 +2894,28 @@ async function sincronizzaPushOrganico() {
   if (error) console.warn('[organico] sincronizzazione notifiche', error.message);
 }
 
-async function impostaContratto(allenatoreId, stagione, inOrganico, nome) {
+async function impostaContratto(allenatoreId, stagione, inOrganico, nome, tipo) {
   const domanda = inOrganico
-    ? 'Aggiungere ' + nome + ' all\'organico ' + stagione + '?'
+    ? 'Aggiungere ' + nome + ' all\'organico ' + stagione + (tipo ? ' come "solo rimborsi"' : '') + '?'
     : 'Togliere ' + nome + ' dall\'organico ' + stagione + '?\n\nLo storico resta consultabile. Non potrà inviare richieste per le gare di questa stagione e non riceverà più promemoria.';
   if (!confirm(domanda)) return;
   const q = sb.from('contratti_allenatori');
+  const nuovaRiga = { allenatore_id: allenatoreId, stagione: stagione };
+  if (tipo) nuovaRiga.tipo = tipo;
   const { error } = inOrganico
-    ? await q.insert({ allenatore_id: allenatoreId, stagione: stagione })
+    ? await q.insert(nuovaRiga)
     : await q.delete().eq('allenatore_id', allenatoreId).eq('stagione', stagione);
+  if (error) { alert('Errore: ' + error.message); return; }
+  await sincronizzaPushOrganico();
+  loadGestioneContent('allenatori');
+}
+
+async function cambiaTipoContratto(allenatoreId, stagione, tipo, nome) {
+  const domanda = tipo === 'solo_rimborsi'
+    ? 'Impostare ' + nome + ' come "solo rimborsi" per la stagione ' + stagione + '?\n\nPotrà inviare i rimborsi, ma non dovrà presentare le dichiarazioni mensili.'
+    : 'Impostare ' + nome + ' con contratto per la stagione ' + stagione + '?\n\nDovrà presentare le dichiarazioni mensili.';
+  if (!confirm(domanda)) return;
+  const { error } = await sb.from('contratti_allenatori').update({ tipo: tipo }).eq('allenatore_id', allenatoreId).eq('stagione', stagione);
   if (error) { alert('Errore: ' + error.message); return; }
   await sincronizzaPushOrganico();
   loadGestioneContent('allenatori');
@@ -2897,7 +2926,11 @@ async function rinnovaOrganico(daStagione, aStagione) {
   const ids = Array.from(contratti.perStagione[daStagione] || []);
   if (!ids.length) return;
   if (!confirm('Copiare ' + ids.length + ' allenatori dall\'organico ' + daStagione + ' al ' + aStagione + '?\n\nPoi potrai togliere chi non ha rinnovato.')) return;
-  const righe = ids.map(function(id) { return { allenatore_id: id, stagione: aStagione }; });
+  const righe = ids.map(function(id) {
+    const riga = { allenatore_id: id, stagione: aStagione };
+    if (contratti.conTipo) riga.tipo = soloRimborsiStagione(id, daStagione, contratti) ? 'solo_rimborsi' : 'contratto';
+    return riga;
+  });
   const { error } = await sb.from('contratti_allenatori').upsert(righe, { onConflict: 'allenatore_id,stagione', ignoreDuplicates: true });
   if (error) { alert('Errore: ' + error.message); return; }
   await sincronizzaPushOrganico();
@@ -4032,6 +4065,7 @@ async function loadGestioneContent(tab) {
     const totale = allenatori.length;
     const incompleti = allenatori.filter(al => !al.iban || !al.codice_fiscale).length;
     const conDichMancante = allenatori.filter(al => {
+   if (soloRimborsiStagione(al.id, stagioneOrg, contrattiOrg)) return false;
    const dichAl = dichPerAl[al.id] || {};
    const mesiAl = mesiConCompensiPerAl[al.id] || new Set();
    const mesePrecedente = oggi.getDate() >= 25 ? oggi.getMonth() + 1 : oggi.getMonth();
@@ -4053,9 +4087,10 @@ async function loadGestioneContent(tab) {
     const ibanOk = !!al.iban;
     const cfOk = !!al.codice_fiscale;
 
+    const isSoloRimborsi = soloRimborsiStagione(al.id, stagioneOrg, contrattiOrg);
     const mesePrecedente = oggi.getDate() >= 25 ? oggi.getMonth() + 1 : oggi.getMonth();
     const mesiRilevanti = new Set([...mesiAl]);
-    if (mesePrecedente >= 1) mesiRilevanti.add(mesePrecedente);
+    if (mesePrecedente >= 1 && !isSoloRimborsi) mesiRilevanti.add(mesePrecedente);
 
     const righeHtml = Array.from(mesiRilevanti).sort((a,b) => b-a).map(m => {
      const dich = dichAl[m];
@@ -4097,6 +4132,8 @@ async function loadGestioneContent(tab) {
      badgeHtml = `<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:12px;background:var(--red-pale);color:var(--red);">Incompleto</span>`;
     } else if (nMancanti > 0) {
      badgeHtml = `<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:12px;background:var(--amber-pale);color:#92400E;">${nMancanti} dich. mancanti</span>`;
+    } else if (isSoloRimborsi) {
+     badgeHtml = `<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:12px;background:var(--aqua-pale);color:var(--aqua-dark);">Solo rimborsi</span>`;
     } else {
      badgeHtml = `<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:12px;background:var(--green-pale);color:#065F46;">✓ OK</span>`;
     }
@@ -4107,7 +4144,7 @@ async function loadGestioneContent(tab) {
       <div style="flex:1;min-width:0;">
        <div style="font-size:15px;font-weight:700;color:var(--navy);">${al.cognome} ${al.nome}</div>
        <div style="font-size:12px;color:var(--muted);margin-top:2px;">${al.email}</div>
-       ${organicoAttivo && stOrg ? '<div style="font-size:12px;color:var(--aqua-dark);font-weight:600;margin-top:2px;">📄 ' + dataIT(stOrg.data_inizio) + ' → ' + dataIT(stOrg.data_fine) + '</div>' : ''}
+       ${organicoAttivo && stOrg ? '<div style="font-size:12px;color:var(--aqua-dark);font-weight:600;margin-top:2px;">' + (isSoloRimborsi ? '🧾 Solo rimborsi · senza contratto' : '📄 ' + dataIT(stOrg.data_inizio) + ' → ' + dataIT(stOrg.data_fine)) + '</div>' : ''}
       </div>
       ${badgeHtml}
      </div>
@@ -4147,6 +4184,7 @@ async function loadGestioneContent(tab) {
       <button class="btn btn-sm btn-secondary" onclick="openModalModificaAllenatore('${al.id}','${(al.nome||'').replace(/'/g,"\\'")}','${(al.cognome||'').replace(/'/g,"\\'")}','${(al.email||'').replace(/'/g,"\\'")}','${(al.telefono||'').replace(/'/g,"\\'")}')">✏️ Modifica</button>
       <button class="btn btn-sm" style="background:var(--amber);color:white;border:none;" onclick="impersonaAllenatore('${al.id}')">👁️ Accedi come</button>
       ${organicoAttivo ? '<button class="btn btn-sm btn-secondary" onclick="impostaContratto(\'' + al.id + '\',\'' + stagioneOrg + '\',false,\'' + ((al.cognome||'') + ' ' + (al.nome||'')).replace(/'/g,"\\'") + '\')">🚪 Togli da organico</button>' : ''}
+      ${organicoAttivo && contrattiOrg.conTipo ? '<button class="btn btn-sm btn-secondary" onclick="cambiaTipoContratto(\'' + al.id + '\',\'' + stagioneOrg + '\',\'' + (isSoloRimborsi ? 'contratto' : 'solo_rimborsi') + '\',\'' + ((al.cognome||'') + ' ' + (al.nome||'')).replace(/'/g,"\\'") + '\')">' + (isSoloRimborsi ? '📄 Passa a contratto' : '🧾 Solo rimborsi') + '</button>' : ''}
      </div>
     </div>`;
    }).join('')}
@@ -4907,7 +4945,7 @@ async function compensiAdminTab(tab) {
    '</div></div></div>';
 
     el.innerHTML = seletoreAnnoHtml +
-   (allenatori||[]).filter(al => inOrganicoOggi(al.id, stagioniC, contrattiC) || (tutti||[]).some(c => c.allenatore_id === al.id) || (esterni||[]).some(c => c.allenatore_id === al.id)).map((al, idx) => {
+   (allenatori||[]).filter(al => (inOrganicoOggi(al.id, stagioniC, contrattiC) && !soloRimborsiStagione(al.id, stagioneCorrente(stagioniC), contrattiC)) || (tutti||[]).some(c => c.allenatore_id === al.id) || (esterni||[]).some(c => c.allenatore_id === al.id)).map((al, idx) => {
     const compAl = (tutti||[]).filter(c => c.allenatore_id === al.id).sort((a,b) => b.mese - a.mese);
     const compExt = (esterni||[]).filter(c => c.allenatore_id === al.id);
     const totSN = compAl.reduce((s,c) => s+c.lordo, 0);
@@ -6392,7 +6430,7 @@ function urlBase64ToUint8Array(base64String) {
 }
 
 async function inizializzaPush() {
-  if (await fuoriOrganicoOggi()) return;
+  if (await senzaPromemoria()) return;
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const isStandalone = window.navigator.standalone === true;
 
@@ -6448,7 +6486,7 @@ async function richiediPermessoNotifiche() {
 
 async function registraSubscription() {
   try {
-    if (await fuoriOrganicoOggi()) return;
+    if (await senzaPromemoria()) return;
     const reg = await navigator.serviceWorker.ready;
     const sub = await reg.pushManager.subscribe({
       userVisibleOnly: true,
