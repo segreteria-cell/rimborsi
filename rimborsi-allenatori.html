@@ -5000,6 +5000,7 @@ async function compensiAdminTab(tab) {
         <th style="padding:6px 8px;text-align:right;font-weight:600;">INPS</th>
         <th style="padding:6px 8px;text-align:right;font-weight:600;">IRPEF</th>
         <th style="padding:6px 8px;text-align:right;font-weight:600;">Netto</th>
+        <th style="padding:6px 8px;text-align:right;font-weight:600;">Data</th>
         <th style="padding:6px 8px;text-align:center;font-weight:600;"></th>
        </tr>
        ${compAl.map(c => `<tr style="border-top:1px solid var(--border);">
@@ -5008,6 +5009,7 @@ async function compensiAdminTab(tab) {
         <td style="padding:6px 8px;text-align:right;color:var(--muted);">${c.ritenuta_inps>0?'€'+c.ritenuta_inps.toFixed(2):'—'}</td>
         <td style="padding:6px 8px;text-align:right;color:var(--muted);">${c.ritenuta_irpef>0?'€'+c.ritenuta_irpef.toFixed(2):'—'}</td>
         <td style="padding:6px 8px;text-align:right;font-weight:600;color:var(--green);">€${c.netto.toFixed(2)}</td>
+        <td style="padding:6px 8px;text-align:right;color:var(--muted);">${c.data_incasso?new Date(c.data_incasso).toLocaleDateString('it-IT'):'—'}</td>
         <td style="padding:6px 8px;text-align:center;">
          <button class="btn btn-sm btn-danger" onclick="event.stopPropagation();eliminaCompensoAdmin('${c.id}')">🗑️</button>
         </td>
