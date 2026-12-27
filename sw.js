@@ -16,8 +16,8 @@ self.addEventListener('push', e => {
   e.waitUntil(
     self.registration.showNotification(data.title || 'SuperbaNuoto', {
       body: data.body || '',
-      icon: 'https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png',
-      badge: 'https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png',
+      icon: 'https://rimborsi.superbanuoto.it/img/logo-orizzontale.png',
+      badge: 'https://rimborsi.superbanuoto.it/img/logo-orizzontale.png',
       vibrate: [200, 100, 200],
       tag: data.tag || 'superba-notifica',
       requireInteraction: true,

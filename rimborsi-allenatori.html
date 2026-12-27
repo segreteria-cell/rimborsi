@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>Superba Portal — Rimborsi Allenatori</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-  <link rel="apple-touch-icon" href="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/logo_S-removebg-preview%20(2).png">
-  <link rel="icon" href="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/logo_S-removebg-preview%20(2).png">
+  <link rel="apple-touch-icon" href="https://rimborsi.superbanuoto.it/img/logo.png">
+  <link rel="icon" href="https://rimborsi.superbanuoto.it/img/logo.png">
   <meta name="apple-mobile-web-app-title" content="SuperbaNuoto">
   <meta name="application-name" content="SuperbaNuoto">
 <meta http-equiv="Pragma" content="no-cache">
@@ -31,7 +31,7 @@
 
 <div id="screen-login" class="screen active">
   <div class="login-logo">
-    <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png" style="height:80px;margin-bottom:12px;filter:brightness(0) invert(1);">
+    <img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:80px;margin-bottom:12px;filter:brightness(0) invert(1);">
     <h1 style="color:white;">SuperbaNuoto</h1>
     <p>Gestione rimborsi e compensi allenatori</p>
   </div>
@@ -59,7 +59,7 @@
 
 <div id="screen-reset" class="screen" style="background:linear-gradient(160deg,var(--navy) 0%,var(--navy-mid) 50%,var(--navy-soft) 100%);align-items:center;justify-content:center;padding:40px 24px;">
   <div class="login-logo">
-    <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png" style="height:80px;margin-bottom:12px;filter:brightness(0) invert(1);">
+    <img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:80px;margin-bottom:12px;filter:brightness(0) invert(1);">
     <h1 style="color:white;">SuperbaNuoto</h1>
     <p>Reimposta la tua password</p>
   </div>
@@ -98,7 +98,7 @@
 
   <div style="background:var(--navy);padding:14px 18px;display:flex;align-items:center;justify-content:space-between;">
     <div style="display:flex;align-items:center;gap:10px;">
-      <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png" style="height:32px;width:auto;filter:brightness(0) invert(1);" alt="SuperbaNuoto">
+      <img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:32px;width:auto;filter:brightness(0) invert(1);" alt="SuperbaNuoto">
     </div>
     <div style="display:flex;align-items:center;gap:12px;">
       <div style="position:relative;cursor:pointer;" onclick="showTab('riepilogo')">
@@ -1088,6 +1088,35 @@ async function tokenUtente() {
   return session.access_token;
 }
 
+// Firme, scontrini e foto sono privati: per mostrarli servono link a scadenza.
+// Sostituisce i link dentro i dati ricevuti. Usare solo per mostrare i file,
+// mai su dati che poi vengono salvati nel database.
+async function conLinkTemporanei(dati, secondi = 3600) {
+  const base = `${SUPABASE_URL}/storage/v1/object/public/allegati/`;
+  const trovati = [];
+  (function cerca(o) {
+    if (!o || typeof o !== 'object') return;
+    for (const k of Object.keys(o)) {
+      if (typeof o[k] === 'string' && o[k].startsWith(base)) {
+        trovati.push({ o, k, percorso: decodeURIComponent(o[k].slice(base.length).split('?')[0]) });
+      } else cerca(o[k]);
+    }
+  })(dati);
+  const percorsi = [...new Set(trovati.map(t => t.percorso))];
+  try {
+    const link = {};
+    for (let i = 0; i < percorsi.length; i += 100) {
+      const { data, error } = await sb.storage.from('allegati').createSignedUrls(percorsi.slice(i, i + 100), secondi);
+      if (error) throw error;
+      data.forEach(d => { if (d.signedUrl) link[d.path] = d.signedUrl; });
+    }
+    trovati.forEach(t => { if (link[t.percorso]) t.o[t.k] = link[t.percorso]; });
+  } catch(e) {
+    console.warn('Link ai file non disponibili:', e.message);
+  }
+  return dati;
+}
+
 async function inviaEmailAdmin(tipo, dati) {
   try {
     const token = await tokenUtente();
@@ -1117,7 +1146,7 @@ let adminCurrentTab = 'attesa';
 let riepilogoAnnoSelezionato = new Date().getFullYear();
 
 window.addEventListener('DOMContentLoaded', async () => {
-  const LOGO = 'https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/logo_S-removebg-preview%20(2).png';
+  const LOGO = 'https://rimborsi.superbanuoto.it/img/logo.png';
   document.querySelectorAll('.topbar').forEach(tb => {
     const img = document.createElement('img');
     img.src = LOGO;
@@ -1692,7 +1721,7 @@ async function confermaDichiarazione() {
   if (error) { alert('Errore nel salvataggio: ' + error.message); return; }
 
   document.getElementById('modal-firma').classList.remove('open');
-  stampaDichiarazionePDF(dich, compSN, compExt, tots, firmaUrl);
+  stampaDichiarazionePDF(dich, compSN, compExt, tots, firmaDataUrl);
 
   const mesiNomi = ['','Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
   inviaEmailAdmin('dichiarazione', {
@@ -1734,7 +1763,7 @@ function stampaDichiarazionePDF(dich, compSN, compExt, tots, firmaUrl) {
   <style> body{font-family:Arial,sans-serif;padding:30px;color:#000;max-width:780px;margin:0 auto;font-size:12px;line-height:1.4}h3{text-align:center;font-size:13px;margin:4px 0}.center{text-align:center}table{width:100%;border-collapse:collapse;margin:10px 0}td,th{border:1px solid #000;padding:6px 8px;font-size:11px}.no-border td{border:none;padding:2px 4px}.section{margin:12px 0}.bold{font-weight:bold}.underline{text-decoration:underline}.firma-box{border:1px solid #ccc;border-radius:4px;padding:10px;margin-top:16px;text-align:center}.campo{border-bottom:1px solid #000;display:inline-block;min-width:120px}@media print{button{display:none!important}}</style></head><body>
 
   <div class="center" style="margin-bottom:16px;">
-    <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png" style="height:35px;margin-bottom:8px;"><br>
+    <img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:35px;margin-bottom:8px;"><br>
     <strong style="font-size:13px;">AUTOCERTIFICAZIONE DEI REDDITI PERCEPITI NELL'AMBITO DI PRESTAZIONI SPORTIVE DILETTANTISTICHE</strong><br>
     <span style="font-size:11px;">(ARTICOLO 35 E ARTICOLO 36 COMMA 6-BIS, D.LGS. 36/2021 S.M.I.)</span><br>
     <strong style="font-size:12px;">DICHIARAZIONE SOSTITUTIVA DI CERTIFICAZIONE</strong><br>
@@ -1865,6 +1894,7 @@ async function stampaDichiarazioneAdmin(id) {
     .select('*, profili(nome, cognome, data_nascita, luogo_nascita, provincia_nascita, citta_residenza, provincia_residenza, indirizzo_residenza, cap, codice_fiscale, iban)')
     .eq('id', id).single();
   if (!dich) return;
+  await conLinkTemporanei(dich);
   const { data: compSN } = await sb.from('compensi').select('*')
     .eq('allenatore_id', dich.allenatore_id).eq('mese', dich.mese).eq('anno', dich.anno);
   const { data: compExt } = await sb.from('compensi_esterni').select('*')
@@ -1879,6 +1909,7 @@ async function stampaDichiarazioneAdmin(id) {
 async function stampaDichiarazione(id) {
   const { data: dich } = await sb.from('dichiarazioni_compensi').select('*').eq('id', id).single();
   if (!dich) return;
+  await conLinkTemporanei(dich);
   const { data: compSN } = await sb.from('compensi').select('*').eq('allenatore_id', currentUser.id).eq('mese', dich.mese).eq('anno', dich.anno);
   const { data: compExt } = await sb.from('compensi_esterni').select('*').eq('allenatore_id', currentUser.id).eq('anno', dich.anno);
   const tots = { totSN: dich.tot_lordo_sn, totNettoSN: dich.tot_netto_sn, totExt: dich.tot_lordo_altri, totNettoExt: dich.tot_netto_altri, totLordo: dich.tot_lordo };
@@ -2529,7 +2560,7 @@ async function caricaFotoProfilo(input) {
   const fotoUrl = urlData.publicUrl + '?t=' + Date.now(); // evita cache
 
   await sb.from('profili').update({ foto_url: fotoUrl }).eq('id', currentUser.id);
-  currentProfilo.foto_url = fotoUrl;
+  currentProfilo.foto_url = (await conLinkTemporanei({ foto_url: fotoUrl }, 43200)).foto_url;
 }
 
 async function cambiaPassword() {
@@ -2552,6 +2583,7 @@ async function doLogout() {
 
 async function loadProfilo() {
   const { data } = await sb.from('profili').select('*').eq('id', currentUser.id).single();
+  await conLinkTemporanei(data, 43200);
   currentProfilo = data;
   if (data) {
     const nomeCompleto = (data.nome + ' ' + data.cognome).trim();
@@ -3442,6 +3474,7 @@ async function showDettaglio(id, from) {
     .eq('id', id).single();
 
   if (!r) return;
+  await conLinkTemporanei(r);
 
   const badgeClass = r.stato === 'approvata' ? 'badge-paying' : r.stato === 'rifiutata' ? 'badge-rejected' : 'badge-pending';
   const badgeText = r.pagata ? '💰 Pagato' : r.stato === 'approvata' ? '✅ Approvata' : r.stato === 'rifiutata' ? '❌ Rifiutata' : '⏳ In attesa';
@@ -3498,7 +3531,7 @@ async function showDettaglio(id, from) {
         const urls = s.allegati_urls || (s.allegato_url ? [s.allegato_url] : []);
         if (!urls.length) return '';
         return `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
-         ${urls.map((url, i) => url.match(/\.(jpg|jpeg|png|gif|webp)$/i) ?
+         ${urls.map((url, i) => url.match(/\.(jpg|jpeg|png|gif|webp)(\?|$)/i) ?
           `<img src="${url}" onclick="window.open('${url}','_blank')" style="max-width:80px;max-height:60px;border-radius:6px;border:1px solid var(--border);cursor:pointer;">` :
           `<a href="${url}" target="_blank" style="font-size:12px;color:var(--blue);background:var(--blue-light);padding:4px 8px;border-radius:6px;text-decoration:none;">📎 Allegato ${i+1}</a>`
          ).join('')}
@@ -3563,6 +3596,7 @@ async function stampaPDF(id) {
     .select('*, gare(*), profili(*), spese(*)')
     .eq('id', id).single();
   if (!r) return;
+  await conLinkTemporanei(r);
   const totale = (r.spese || []).reduce((s, sp) => s + sp.importo, 0);
   const daRimborsare = totale - (r.acconto || 0);
   const statoLabel = r.stato === 'approvata' ? '✅ Approvata' : r.stato === 'rifiutata' ? '❌ Rifiutata' : '⏳ In attesa';
@@ -3580,7 +3614,7 @@ async function stampaPDF(id) {
   <title>Rimborso — ${r.profili?.nome} ${r.profili?.cognome}</title>
   <style> body{font-family:Arial,sans-serif;padding:40px;max-width:700px;margin:0 auto;color:#1a1a2e}.header{display:flex;align-items:center;gap:16px;margin-bottom:6px}.header img{height:52px;width:auto}.header-text h1{color:#0066FF;font-size:22px;margin:0}.header-text .org{color:#888;font-size:13px;margin-top:2px}.sub{color:#888;font-size:14px;margin-bottom:20px;margin-top:16px}.section{margin-bottom:20px}.section h2{font-size:13px;text-transform:uppercase;color:#888;letter-spacing:1px;border-bottom:1px solid #eee;padding-bottom:6px;margin-bottom:10px}.row{display:flex;justify-content:space-between;padding:6px 0;font-size:14px;border-bottom:1px solid #f0f0f0}.row:last-child{border-bottom:none}.label{color:#666}.km-detail{background:#F4F6FA;border-radius:8px;padding:10px 12px;margin-top:6px;font-size:13px}.km-detail .km-row{display:flex;justify-content:space-between;padding:3px 0;color:#555}.km-detail .km-row.total{font-weight:700;color:#0066FF;border-top:1px solid #ddd;margin-top:4px;padding-top:6px}.total-box{background:#EBF2FF;border-radius:10px;padding:16px;margin-top:20px;display:flex;justify-content:space-between;align-items:center}.total-label{font-size:15px;font-weight:600}.total-val{font-size:24px;font-weight:700;color:#0066FF}.stato{display:inline-block;padding:4px 12px;border-radius:20px;font-size:13px;font-weight:600;background:#E6FBF5;color:#00C48C;margin-bottom:20px}@media print{button{display:none}}</style></head><body>
   <div class="header">
-    <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/logo_S-removebg-preview%20(2).png" alt="SuperbaNuoto">
+    <img src="https://rimborsi.superbanuoto.it/img/logo.png" alt="SuperbaNuoto">
     <div class="header-text">
    <h1>SuperbaNuoto — Rimborso Spese</h1>
    <div class="org">SuperbaNuoto SSD RL — Via Serra 6/5, 16122 Genova</div>
@@ -3814,6 +3848,7 @@ async function impersonaAllenatore(allenatore_id) {
 
   const { data: profilo } = await sb.from('profili').select('*').eq('id', allenatore_id).single();
   if (!profilo) { alert('Profilo non trovato'); return; }
+  await conLinkTemporanei(profilo, 43200);
 
   currentProfilo = profilo;
   currentUser = { ...currentUser, id: allenatore_id, email: profilo.email };
@@ -4053,6 +4088,7 @@ async function loadGestioneContent(tab) {
    return;
     }
 
+    await conLinkTemporanei(tuttiAllenatori);
     const setOrganico = contrattiOrg.perStagione[stagioneOrg] || new Set();
     const allenatori = organicoAttivo ? tuttiAllenatori.filter(a => setOrganico.has(a.id)) : tuttiAllenatori;
     const fuoriOrganico = organicoAttivo ? tuttiAllenatori.filter(a => !setOrganico.has(a.id)) : [];
@@ -5163,6 +5199,7 @@ async function loadAdminContent(tab) {
    .order('cognome', { ascending: true });
     const stagioniL = await getStagioni();
     const contrattiL = await getContratti(true);
+    await conLinkTemporanei(tuttiProfili);
     const data = (tuttiProfili || []).filter(a => inOrganicoOggi(a.id, stagioniL, contrattiL));
 
     if (!data || data.length === 0) {
@@ -5530,6 +5567,7 @@ async function reportPagamentiData() {
     .order('profili(cognome)', { ascending: true });
 
   if (!data || !data.length) { alert('Nessun pagamento trovato per questa data'); return; }
+  await conLinkTemporanei(data.map(r => r.profili));
 
   const dataStr = new Date(dataSel).toLocaleDateString('it-IT');
 
@@ -5546,7 +5584,7 @@ async function reportPagamentiData() {
   w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8">
   <title>Pagamenti del ${dataStr}</title>
   <style> body{font-family:Arial,sans-serif;padding:30px;color:#1a1a2e;max-width:800px;margin:0 auto;font-size:13px}h1{color:#0055CC;font-size:20px;margin-bottom:4px}.sub{color:#888;font-size:12px;margin-bottom:20px}.al-header{background:#f5f5f5;padding:8px 12px;border-radius:6px 6px 0 0;font-weight:700;color:#333;margin-top:12px;display:flex;justify-content:space-between;align-items:center}.al-body{border:1px solid #e2e6f0;border-top:none;border-radius:0 0 6px 6px;margin-bottom:4px}table{width:100%;border-collapse:collapse}th{text-align:left;color:#888;font-size:11px;padding:6px 12px;font-weight:600;background:#f9f9f9}td{padding:6px 12px;border-top:1px solid #f0f0f0;font-size:12px}.grand-total{background:#0055CC;color:white;padding:12px 16px;border-radius:8px;margin-top:20px;display:flex;justify-content:space-between;font-weight:700;font-size:16px}@media print{button{display:none!important}}</style></head><body>
-  <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png" style="height:35px;margin-bottom:10px;">
+  <img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:35px;margin-bottom:10px;">
   <h1>Pagamenti Rimborsi del ${dataStr}</h1>
   <div class="sub">${Object.keys(perAllenatore).length} allenatori · Generato il ${new Date().toLocaleDateString('it-IT')}</div>
 
@@ -5611,6 +5649,7 @@ async function reportPagamentiAllenatore() {
     .order('pagata_il', { ascending: true });
 
   if (!data || !data.length) { alert('Nessun pagamento trovato per questo allenatore nel periodo selezionato'); return; }
+  await conLinkTemporanei(data.map(r => r.profili));
 
   const profilo = data[0].profili;
   const nomeAl = profilo ? `${profilo.nome} ${profilo.cognome}` : '—';
@@ -5632,7 +5671,7 @@ async function reportPagamentiAllenatore() {
   w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8">
   <title>Report Pagamenti — ${nomeAl}</title>
   <style> body{font-family:Arial,sans-serif;padding:30px;color:#1a1a2e;max-width:800px;margin:0 auto;font-size:13px}h1{color:#0055CC;font-size:20px;margin-bottom:4px}.sub{color:#888;font-size:12px;margin-bottom:16px}.allenatore-box{background:#EBF2FF;border-radius:8px;padding:12px 16px;margin-bottom:16px}.data-header{background:#f5f5f5;padding:8px 12px;border-radius:6px 6px 0 0;font-weight:700;color:#333;margin-top:16px;display:flex;justify-content:space-between}.data-body{border:1px solid #e2e6f0;border-top:none;border-radius:0 0 6px 6px;margin-bottom:8px}table{width:100%;border-collapse:collapse}th{text-align:left;color:#888;font-size:11px;padding:6px 12px;font-weight:600;background:#f9f9f9}td{padding:7px 12px;border-top:1px solid #f0f0f0;font-size:12px}.tot-row{background:#f5f5f5;font-weight:700}.grand-total{background:#0055CC;color:white;padding:12px 16px;border-radius:8px;margin-top:20px;display:flex;justify-content:space-between;font-weight:700;font-size:16px}@media print{button{display:none!important}}</style></head><body>
-  <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png" style="height:35px;margin-bottom:10px;">
+  <img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:35px;margin-bottom:10px;">
   <h1>Report Pagamenti Rimborsi</h1>
   <div class="sub">Periodo: ${dalStr} — ${alStr} · Generato il ${new Date().toLocaleDateString('it-IT')}</div>
 
@@ -5891,6 +5930,7 @@ async function generaReportPerGara() {
     .eq('stato', 'approvata')
     .order('creata_il', { ascending: true });
   const data = filtraPerDataGara(_rawReport, dal, al);
+  await conLinkTemporanei((data || []).map(r => r.profili));
 
   if (!data || data.length === 0) { alert('Nessuna richiesta nel periodo selezionato'); return; }
 
@@ -5944,7 +5984,7 @@ async function generaReportPerGara() {
   w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8">
   <title>Report per gara ${dalStr} — ${alStr}</title>
   <style> body{font-family:Arial,sans-serif;padding:30px;color:#1a1a2e;max-width:800px;margin:0 auto;font-size:13px}h1{color:#0055CC;font-size:20px;margin-bottom:4px}.sub{color:#888;font-size:12px;margin-bottom:20px}table{width:100%;border-collapse:collapse}td{padding:6px 10px;border-top:1px solid #f0f0f0}.totbox{border-radius:8px;padding:12px 16px;display:flex;justify-content:space-between;font-weight:700;font-size:15px;margin-bottom:20px}@media print{button{display:none!important}}</style></head><body>
-  <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png" style="height:35px;margin-bottom:10px;">
+  <img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:35px;margin-bottom:10px;">
   <h1>Report Rimborso Spese per Gara</h1>
   <div class="sub">Periodo: ${dalStr} — ${alStr} · Generato il ${new Date().toLocaleDateString('it-IT')}</div>
 
@@ -5972,6 +6012,7 @@ async function generaReport() {
     .eq('stato', 'approvata')
     .order('allenatore_nome', { ascending: true });
   const data = filtraPerDataGara(_rawReport, dal, al);
+  await conLinkTemporanei((data || []).map(r => r.profili));
 
   if (!data || data.length === 0) { alert('Nessuna richiesta nel periodo selezionato'); return; }
 
@@ -6028,7 +6069,7 @@ async function generaReport() {
   w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8">
   <title>Report Rimborsi ${dalStr} — ${alStr}</title>
   <style> body{font-family:Arial,sans-serif;padding:30px;color:#1a1a2e;max-width:800px;margin:0 auto;font-size:13px}h1{color:#0055CC;font-size:20px;margin-bottom:4px}.sub{color:#888;font-size:12px;margin-bottom:20px}table{width:100%;border-collapse:collapse}td{padding:6px 10px;border-top:1px solid #f0f0f0}.totbox{border-radius:8px;padding:12px 16px;display:flex;justify-content:space-between;font-weight:700;font-size:15px;margin-bottom:8px}@media print{button{display:none!important}}</style></head><body>
-  <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png" style="height:35px;margin-bottom:10px;">
+  <img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:35px;margin-bottom:10px;">
   <h1>Report Rimborsi</h1>
   <div class="sub">Periodo: ${dalStr} — ${alStr} · Generato il ${new Date().toLocaleDateString('it-IT')}</div>
 
@@ -6114,7 +6155,7 @@ async function stampaPDFReport(dal, al) {
   w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8">
   <title>Report Rimborsi — SuperbaNuoto</title>
   <style> body{font-family:Arial,sans-serif;padding:30px;color:#1a1a2e;max-width:800px;margin:0 auto;font-size:14px}h1{color:#0066FF;font-size:22px;margin-bottom:4px}.sub{color:#888;font-size:13px;margin-bottom:24px}.totali{display:flex;gap:16px;margin-bottom:24px}.tot-box{flex:1;border:1px solid #e2e6f0;border-radius:10px;padding:12px;text-align:center}.tot-label{font-size:11px;color:#888;margin-bottom:4px}.tot-val{font-size:20px;font-weight:700}.section-title{font-size:15px;font-weight:700;margin:20px 0 12px;padding:8px 12px;border-radius:8px}.data-title{display:flex;justify-content:space-between;background:#EBF2FF;padding:10px 14px;border-radius:8px 8px 0 0;font-weight:700;color:#0066FF;margin-top:16px}.data-body{border:1px solid #e2e6f0;border-top:none;border-radius:0 0 8px 8px;padding:12px;margin-bottom:8px}table{width:100%;border-collapse:collapse}tr{border-bottom:1px solid #f0f0f0}th{text-align:left;color:#888;font-size:11px;padding:4px 8px;font-weight:600}td{padding:6px 8px}@media print{button{display:none!important}}</style></head><body>
-  <img src="https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png" style="height:40px;margin-bottom:12px">
+  <img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:40px;margin-bottom:12px">
   <h1>Report Rimborsi Spese</h1>
   <div class="sub">Periodo: ${new Date(dal).toLocaleDateString('it-IT')} — ${new Date(al).toLocaleDateString('it-IT')} · Generato il ${new Date().toLocaleDateString('it-IT')}</div>
   <div class="totali">
@@ -6523,7 +6564,7 @@ function mostraNotificaTest() {
   if (Notification.permission === 'granted') {
     new Notification('SuperbaNuoto ✅', {
       body: 'Notifiche attivate! Riceverai i promemoria per le dichiarazioni mensili.',
-      icon: 'https://qfnczjhbgcpczrweyzzt.supabase.co/storage/v1/object/public/allegati/Logo_Superba_Nuoto_orizz_a_colori_jpg-removebg-preview.png'
+      icon: 'https://rimborsi.superbanuoto.it/img/logo-orizzontale.png'
     });
   }
 }
