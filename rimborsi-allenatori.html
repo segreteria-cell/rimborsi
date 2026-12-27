@@ -4450,6 +4450,34 @@ async function loadGestioneContent(tab) {
 }
 
 let excelImportData = []; // righe parsate in attesa di conferma
+let excelImportVecchi = []; // id dei compensi già salvati mostrati nell'avviso
+
+// Compensi già salvati negli stessi mesi del file: "vecchi" sono quelli degli
+// allenatori presenti nel file, "altri" quelli che il file non contiene.
+async function compensiGiaPresenti(righe) {
+  const norm = s => String(s||'').trim().replace(/\s+/g, ' ').toUpperCase();
+  const stesso = (r, c) => r.mese === c.mese && r.anno === c.anno &&
+    ((r.profilo && c.allenatore_id === r.profilo.id) || norm(c.allenatore_nome) === norm(r.nomeExcel));
+  const periodi = [...new Set(righe.map(r => r.anno + '-' + r.mese))].map(p => p.split('-').map(Number));
+  const vecchi = [], altri = [];
+  for (const [anno, mese] of periodi) {
+    const { data, error } = await sb.from('compensi').select('id,allenatore_nome,allenatore_id,mese,anno').eq('mese', mese).eq('anno', anno);
+    if (error) throw new Error('controllo dei compensi già presenti non riuscito, riprova (' + error.message + ')');
+    (data||[]).forEach(c => (righe.some(r => stesso(r, c)) ? vecchi : altri).push(c));
+  }
+  return { vecchi, altri, giaPresente: r => vecchi.some(c => stesso(r, c)) };
+}
+
+function annullaImportCompensi() {
+  excelImportData = [];
+  excelImportVecchi = [];
+  document.getElementById('importa-anteprima').innerHTML = '';
+  const inp = document.getElementById('inp-excel-import');
+  if (inp) inp.value = '';
+  const nome = document.getElementById('excel-filename');
+  if (nome) nome.textContent = 'Nessun file selezionato';
+  showAlert('importa-alert', 'Importazione annullata: nessun compenso è stato modificato.', 'success');
+}
 
 async function anteprimaExcel(input) {
   const file = input.files[0];
@@ -4506,25 +4534,24 @@ async function anteprimaExcel(input) {
 
     if (!excelImportData.length) { anteprimaEl.innerHTML=''; showAlert('importa-alert','⚠️ Nessuna riga valida trovata','error'); return; }
 
-    const mesiPresenti = [...new Set(excelImportData.map(r => r.mese).filter(Boolean))];
-    const anniPresenti = [...new Set(excelImportData.map(r => r.anno))];
-    let duplicati = [];
-    for (const mese of mesiPresenti) {
-   for (const anno of anniPresenti) {
-    const { data: existing } = await sb.from('compensi').select('allenatore_nome,allenatore_id').eq('mese', mese).eq('anno', anno);
-    if (existing && existing.length > 0) {
-     const nomiPresenti = existing.map(e => (e.allenatore_nome||'').toUpperCase());
-     duplicati = excelImportData.filter(r => r.mese===mese && r.anno===anno && nomiPresenti.includes(r.nomeExcel.toUpperCase()));
+    const senzaMese = excelImportData.filter(r => !r.mese);
+    if (senzaMese.length) {
+   excelImportData = [];
+   anteprimaEl.innerHTML = '';
+   showAlert('importa-alert', '❌ Mese mancante o non riconosciuto per: ' + senzaMese.map(r => r.nomeExcel).join(', ') + '. Correggi la colonna MESE e ricarica il file.', 'error');
+   return;
     }
-   }
-    }
+
+    const presenti = await compensiGiaPresenti(excelImportData);
+    excelImportVecchi = presenti.vecchi.map(c => c.id);
+    const duplicati = excelImportData.filter(presenti.giaPresente);
 
     const mesiNomi = ['','Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
     const nonAbbinati = excelImportData.filter(r => !r.profilo);
     const abbinati = excelImportData.filter(r => r.profilo);
 
     const righeHtml = excelImportData.map((r,i) => {
-   const isDup = duplicati.some(d => d.nomeExcel === r.nomeExcel && d.mese === r.mese);
+   const isDup = duplicati.includes(r);
    const stato = r.profilo
     ? '<span style="color:var(--green);font-weight:600;">✅ Trovato</span>'
     : '<span style="color:var(--orange);font-weight:600;">⚠️ N/A</span>';
@@ -4546,15 +4573,22 @@ async function anteprimaExcel(input) {
     nonAbbinati.map(r => '<span style="display:inline-block;background:#FFE0A0;border-radius:4px;padding:2px 6px;margin:2px;">' + r.nomeExcel + '</span>').join('') +
     '</div>' : '';
 
-    const dupWarningHtml = duplicati.length
+    const periodiTesto = [...new Set(excelImportData.map(r => mesiNomi[r.mese] + ' ' + r.anno))].join(', ');
+    const nuovi = excelImportData.length - duplicati.length;
+    const altriHtml = presenti.altri.length
+   ? '<div style="margin-top:8px;">Già salvati ma <b>non presenti nel file</b>, resteranno come sono: <b>' + presenti.altri.map(c => escHtml(c.allenatore_nome || 'senza nome')).join(', ') + '</b>. Se uno è scritto diversamente nel file, annulla e correggi il nome.</div>' : '';
+    const dupWarningHtml = presenti.vecchi.length || presenti.altri.length
    ? '<div style="background:#FFF0F0;border:1.5px solid #ffcccc;border-radius:8px;padding:12px;margin-bottom:12px;font-size:13px;">' +
-    '<b style="color:#cc0000;">⚠️ ' + duplicati.length + ' compensi già presenti nel DB per questo mese!</b><br>' +
-    '<div style="font-size:12px;color:#555;margin-top:4px;">Scegli come procedere:</div>' +
-    '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">' +
-    '<button class="btn btn-primary" style="flex:1;" onclick="importaCompensiBulk(false)">➕ Aggiungi senza sovrascrivere</button>' +
-    '<button class="btn" style="flex:1;background:#cc0000;color:white;border:none;border-radius:var(--radius);padding:10px;font-weight:600;cursor:pointer;" onclick="importaCompensiBulk(true)">🔄 Sovrascrivi i duplicati</button>' +
+    '<b style="color:#cc0000;">⚠️ ' + periodiTesto + ': ci sono già ' + (presenti.vecchi.length + presenti.altri.length) + ' compensi salvati</b>' +
+    '<div style="font-size:12px;color:#555;margin-top:6px;line-height:1.5;">' +
+    (presenti.vecchi.length ? '<div>Compensi salvati che verranno <b>sostituiti</b> con quelli del file: <b>' + presenti.vecchi.length + '</b></div>' : '') +
+    (nuovi ? '<div>Compensi <b>nuovi</b> che verranno aggiunti: <b>' + nuovi + '</b></div>' : '') +
+    altriHtml + '</div>' +
+    '<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">' +
+    '<button class="btn btn-secondary" style="flex:1;" onclick="annullaImportCompensi()">✖️ Annulla</button>' +
+    '<button class="btn btn-primary" style="flex:1;" onclick="importaCompensiBulk()">' + (presenti.vecchi.length ? '🔄 Sostituisci' : '💾 Aggiungi i nuovi') + '</button>' +
     '</div></div>'
-   : '<button class="btn btn-primary" style="margin-top:12px;width:100%;" onclick="importaCompensiBulk(false)">💾 Importa tutti i ' + excelImportData.length + ' compensi</button>';
+   : '<button class="btn btn-primary" style="margin-top:12px;width:100%;" onclick="importaCompensiBulk()">💾 Importa ' + excelImportData.length + ' compensi di ' + periodiTesto + '</button>';
 
     anteprimaEl.innerHTML =
    '<div class="card" style="margin-bottom:12px;">' +
@@ -4583,50 +4617,66 @@ async function anteprimaExcel(input) {
   }
 }
 
-async function importaCompensiBulk(sovrascrivi) {
+async function importaCompensiBulk() {
   const righe = excelImportData;
   if (!righe.length) return;
 
   const btns = document.querySelectorAll('#importa-anteprima button');
   btns.forEach(b => { b.disabled = true; });
+  const fermo = msg => {
+    btns.forEach(b => { b.disabled = false; });
+    showAlert('importa-alert', '❌ ' + msg, 'error');
+  };
 
-  let ok = 0, err = 0, sovr = 0;
-  for (const r of righe) {
-    if (sovrascrivi) {
-   let delQuery = sb.from('compensi').delete().eq('mese', r.mese).eq('anno', r.anno);
-   if (r.profilo) {
-    delQuery = delQuery.eq('allenatore_id', r.profilo.id);
-   } else {
-    delQuery = delQuery.ilike('allenatore_nome', r.nomeExcel);
-   }
-   const { error: delErr } = await delQuery;
-   if (!delErr) sovr++;
+  let sostituiti = 0;
+  try {
+    // Ricontrolla: se nel frattempo i dati sono cambiati, l'avviso non vale più
+    const { vecchi } = await compensiGiaPresenti(righe);
+    const ids = vecchi.map(c => c.id);
+    if (ids.length !== excelImportVecchi.length || ids.some(id => !excelImportVecchi.includes(id))) {
+   annullaImportCompensi();
+   showAlert('importa-alert', '⚠️ I compensi di questo mese sono cambiati nel frattempo. Non ho importato nulla: seleziona di nuovo il file.', 'error');
+   return;
     }
 
-    const record = {
+    // Prima salva tutte le righe nuove in un colpo solo (o tutte o nessuna),
+    // poi elimina le vecchie: se qualcosa va storto non si perde niente.
+    const { data: inseriti, error } = await sb.from('compensi').insert(righe.map(r => ({
+   allenatore_id: r.profilo ? r.profilo.id : null,
    allenatore_nome: r.nomeExcel,
    lordo: r.lordo,
    netto: r.netto,
+   ritenuta_inps: r.inps,
+   ritenuta_irpef: r.irpef,
    mese: r.mese,
    anno: r.anno,
    data_incasso: r.dataIncasso
-    };
-    if (r.inps > 0) record.ritenuta_inps = r.inps;
-    if (r.irpef > 0) record.ritenuta_irpef = r.irpef;
-    if (r.profilo) record.allenatore_id = r.profilo.id;
+    }))).select('id');
+    if (error) { fermo('Importazione non riuscita, nessun compenso modificato: ' + error.message); return; }
 
-    const { error } = await sb.from('compensi').insert(record);
-    if (error) { console.error(r.nomeExcel, error); err++; } else ok++;
-  }
+    if (ids.length) {
+   const { data: tolti, error: delErr } = await sb.from('compensi').delete().in('id', ids).select('id');
+   if (delErr) {
+    const { error: annErr } = await sb.from('compensi').delete().in('id', (inseriti||[]).map(c => c.id));
+    fermo(annErr
+     ? 'Sostituzione non completata: controlla il Riepilogo, potrebbero esserci compensi doppi. ' + delErr.message
+     : 'Sostituzione non riuscita, i compensi precedenti sono rimasti: ' + delErr.message);
+    return;
+   }
+   sostituiti = (tolti||[]).length;
+    }
+  } catch(e) { fermo(e.message); return; }
 
+  const ok = righe.length;
+  excelImportVecchi = [];
+  document.getElementById('importa-alert').innerHTML = '';
   excelImportData = [];
-  const errHtml = err ? '<div style="color:var(--orange);font-size:14px;margin-top:6px;">' + err + ' errori — controlla la console</div>' : '';
-  const sovrHtml = sovrascrivi && sovr ? '<div style="font-size:13px;color:var(--muted);margin-top:4px;">' + sovr + ' record precedenti sostituiti</div>' : '';
+  const sovrHtml = sostituiti ? '<div style="font-size:13px;color:var(--muted);margin-top:4px;">' + sostituiti + ' compensi precedenti sostituiti</div>' : '';
   document.getElementById('importa-anteprima').innerHTML =
     '<div class="card"><div style="text-align:center;padding:20px;">' +
-    '<div style="font-size:48px;margin-bottom:12px;">' + (err===0?'✅':'⚠️') + '</div>' +
+    '<div style="font-size:48px;margin-bottom:12px;">' + '✅' + '</div>' +
     '<div style="font-size:18px;font-weight:700;margin-bottom:6px;">' + ok + ' compensi importati con successo</div>' +
-    sovrHtml + errHtml +
+    sovrHtml +
     '<div style="font-size:13px;color:var(--muted);margin-top:8px;">Gli allenatori non registrati verranno collegati automaticamente alla registrazione.</div>' +
     '<button class="btn btn-secondary" style="margin-top:16px;" onclick="compensiAdminTab(\'riepilogo\')">📊 Vai al riepilogo</button>' +
     '</div></div>';
