@@ -4451,6 +4451,19 @@ async function loadGestioneContent(tab) {
 
 let excelImportData = []; // righe parsate in attesa di conferma
 let excelImportVecchi = []; // id dei compensi già salvati mostrati nell'avviso
+let excelImportColonne = {}; // colonne facoltative trovate nel file
+
+// Il file non indica l'anno: un mese non ancora iniziato è dell'anno scorso
+// (es. dicembre importato a gennaio). In anteprima si può cambiare.
+function annoPredefinitoImport(mese) {
+  const oggi = new Date();
+  return mese > oggi.getMonth() + 1 ? oggi.getFullYear() - 1 : oggi.getFullYear();
+}
+
+async function cambiaAnnoImport(mese, anno) {
+  excelImportData.forEach(r => { if (r.mese === mese) r.anno = anno; });
+  await mostraAnteprimaCompensi();
+}
 
 // Compensi già salvati negli stessi mesi del file: "vecchi" sono quelli degli
 // allenatori presenti nel file, "altri" quelli che il file non contiene.
@@ -4522,7 +4535,7 @@ async function anteprimaExcel(input) {
    const irpef = hasIrpef ? (parseFloat(r[iIrpef]) || 0) : 0;
    const meseStr = String(r[iMe]||'').trim().toLowerCase();
    const mese = mesiMap[meseStr] || null;
-   const anno = new Date().getFullYear();
+   const anno = annoPredefinitoImport(mese);
    let dataIncasso = null;
    if (iDa>=0 && r[iDa]) {
     const d = r[iDa] instanceof Date ? r[iDa] : new Date(r[iDa]);
@@ -4542,6 +4555,21 @@ async function anteprimaExcel(input) {
    return;
     }
 
+    excelImportColonne = { hasInps, hasIrpef };
+    await mostraAnteprimaCompensi();
+  } catch(e) {
+    anteprimaEl.innerHTML = '';
+    showAlert('importa-alert', '❌ Errore nella lettura del file: ' + e.message, 'error');
+  }
+}
+
+async function mostraAnteprimaCompensi() {
+  const { hasInps, hasIrpef } = excelImportColonne;
+  const anteprimaEl = document.getElementById('importa-anteprima');
+  document.getElementById('importa-alert').innerHTML = '';
+  anteprimaEl.innerHTML = '<div class="loading"><div class="spinner"></div>Controllo compensi...</div>';
+
+  try {
     const presenti = await compensiGiaPresenti(excelImportData);
     excelImportVecchi = presenti.vecchi.map(c => c.id);
     const duplicati = excelImportData.filter(presenti.giaPresente);
@@ -4562,7 +4590,7 @@ async function anteprimaExcel(input) {
     (hasInps ? '<td style="padding:8px;text-align:right;">' + (r.inps>0?'€'+r.inps.toFixed(2):'—') + '</td>' : '') +
     (hasIrpef ? '<td style="padding:8px;text-align:right;">' + (r.irpef>0?'€'+r.irpef.toFixed(2):'—') + '</td>' : '') +
     '<td style="padding:8px;text-align:right;">€' + r.netto.toFixed(2) + '</td>' +
-    '<td style="padding:8px;text-align:center;">' + (r.mese ? mesiNomi[r.mese] : '—') + '</td>' +
+    '<td style="padding:8px;text-align:center;">' + mesiNomi[r.mese] + ' ' + r.anno + '</td>' +
     '<td style="padding:8px;text-align:center;">' + stato + '</td>' +
     '</tr>';
     }).join('');
@@ -4572,6 +4600,21 @@ async function anteprimaExcel(input) {
     '<b style="color:var(--orange);">⚠️ ' + nonAbbinati.length + ' non ancora registrati</b> (importati senza ID, collegati alla registrazione):<br>' +
     nonAbbinati.map(r => '<span style="display:inline-block;background:#FFE0A0;border-radius:4px;padding:2px 6px;margin:2px;">' + r.nomeExcel + '</span>').join('') +
     '</div>' : '';
+
+    const oggi = new Date();
+    const annoOggi = oggi.getFullYear();
+    const annoHtml = '<div style="background:var(--bg);border-radius:8px;padding:12px;margin-bottom:12px;font-size:13px;">' +
+   [...new Set(excelImportData.map(r => r.mese))].sort((a,b) => a-b).map(m => {
+    const annoMese = excelImportData.find(r => r.mese === m).anno;
+    const futuro = annoMese === annoOggi && m > oggi.getMonth() + 1;
+    const nota = futuro ? '⚠️ ' + mesiNomi[m] + ' ' + annoMese + ' non è ancora iniziato: controlla l\'anno'
+     : annoMese < annoOggi ? 'Anno precedente: controlla che sia giusto' : '';
+    return '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0;">' +
+     '<label for="importa-anno-' + m + '"><b>Anno di ' + mesiNomi[m] + ':</b></label>' +
+     '<select id="importa-anno-' + m + '" style="width:auto;padding:6px 10px;font-size:14px;" onchange="cambiaAnnoImport(' + m + ', Number(this.value))">' +
+     [annoOggi-2, annoOggi-1, annoOggi].map(a => '<option value="' + a + '"' + (a === annoMese ? ' selected' : '') + '>' + a + '</option>').join('') +
+     '</select>' + (nota ? '<span style="font-size:12px;color:' + (futuro ? '#cc0000' : 'var(--muted)') + ';">' + nota + '</span>' : '') + '</div>';
+   }).join('') + '</div>';
 
     const periodiTesto = [...new Set(excelImportData.map(r => mesiNomi[r.mese] + ' ' + r.anno))].join(', ');
     const nuovi = excelImportData.length - duplicati.length;
@@ -4595,6 +4638,7 @@ async function anteprimaExcel(input) {
    '<div class="card-title" style="margin-bottom:12px;">📋 Anteprima — ' + excelImportData.length + ' righe' +
    (!hasInps && !hasIrpef ? ' <span style="font-size:11px;color:var(--muted);font-weight:400;">(INPS/IRPEF non presenti nel file)</span>' : '') + '</div>' +
    nonAbbinatiHtml +
+   annoHtml +
    dupWarningHtml +
    '<div style="overflow-x:auto;">' +
    '<table style="width:100%;border-collapse:collapse;font-size:13px;">' +
@@ -4613,7 +4657,7 @@ async function anteprimaExcel(input) {
    '</div>';
   } catch(e) {
     anteprimaEl.innerHTML = '';
-    showAlert('importa-alert', '❌ Errore nella lettura del file: ' + e.message, 'error');
+    showAlert('importa-alert', '❌ Controllo non riuscito, seleziona di nuovo il file: ' + e.message, 'error');
   }
 }
 
@@ -4621,7 +4665,7 @@ async function importaCompensiBulk() {
   const righe = excelImportData;
   if (!righe.length) return;
 
-  const btns = document.querySelectorAll('#importa-anteprima button');
+  const btns = document.querySelectorAll('#importa-anteprima button, #importa-anteprima select');
   btns.forEach(b => { b.disabled = true; });
   const fermo = msg => {
     btns.forEach(b => { b.disabled = false; });
@@ -4678,7 +4722,7 @@ async function importaCompensiBulk() {
     '<div style="font-size:18px;font-weight:700;margin-bottom:6px;">' + ok + ' compensi importati con successo</div>' +
     sovrHtml +
     '<div style="font-size:13px;color:var(--muted);margin-top:8px;">Gli allenatori non registrati verranno collegati automaticamente alla registrazione.</div>' +
-    '<button class="btn btn-secondary" style="margin-top:16px;" onclick="compensiAdminTab(\'riepilogo\')">📊 Vai al riepilogo</button>' +
+    '<button class="btn btn-secondary" style="margin-top:16px;" onclick="riepilogoAnnoSelezionato=' + Math.max(...righe.map(r => r.anno)) + ';compensiAdminTab(\'riepilogo\')">📊 Vai al riepilogo</button>' +
     '</div></div>';
 }
 
