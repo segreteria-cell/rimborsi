@@ -1144,6 +1144,113 @@ let currentRichiestaId = null;
 let prevScreen = 'home';
 let adminCurrentTab = 'attesa';
 let riepilogoAnnoSelezionato = new Date().getFullYear();
+let riepilogoVista = 'allenatori';
+try { if (localStorage.getItem('riepilogoVista') === 'mesi') riepilogoVista = 'mesi'; } catch (e) {}
+
+function cambiaVistaRiepilogo(v) {
+  riepilogoVista = v;
+  try { localStorage.setItem('riepilogoVista', v); } catch (e) {}
+  compensiAdminTab('riepilogo');
+}
+
+function vistaRiepilogoHtml() {
+  const btn = function(v, label) {
+    const on = riepilogoVista === v;
+    return '<button onclick="cambiaVistaRiepilogo(\'' + v + '\')" style="flex:1;padding:9px 10px;border:none;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;background:' + (on ? 'var(--white)' : 'transparent') + ';color:' + (on ? 'var(--navy)' : 'var(--muted)') + ';box-shadow:' + (on ? '0 1px 3px rgba(0,0,0,0.12)' : 'none') + ';">' + label + '</button>';
+  };
+  return '<div style="display:flex;gap:4px;padding:4px;background:var(--bg);border:1px solid var(--border);border-radius:10px;margin-bottom:14px;">' +
+    btn('allenatori', '👤 Per allenatore') + btn('mesi', '📅 Per mese') + '</div>';
+}
+
+// Riepilogo per mese di competenza: SUPERBA NUOTO usa "mese";
+// altri soggetti usano mese_competenza, poi mese, poi il mese della data di incasso.
+function renderRiepilogoMensile(el, intestazione, tutti, esterni, allenatori, mesi, anno) {
+  const nomi = {};
+  (allenatori || []).forEach(function(a) { nomi[a.id] = (a.cognome || '') + ' ' + (a.nome || ''); });
+  const nomeDi = function(c) { return nomi[c.allenatore_id] || c.allenatore_nome || 'Non abbinato'; };
+  const eur = function(v) { return '€' + Number(v || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+  const meseEst = function(c) {
+    if (c.mese_competenza) return c.mese_competenza;
+    if (c.mese) return c.mese;
+    if (c.data_incasso) return new Date(c.data_incasso).getMonth() + 1;
+    return 0;
+  };
+  const perMese = {};
+  const riga = function(m, nome) {
+    if (!perMese[m]) perMese[m] = {};
+    if (!perMese[m][nome]) perMese[m][nome] = { sn: 0, snNetto: 0, ext: 0, nSn: 0, nExt: 0 };
+    return perMese[m][nome];
+  };
+  (tutti || []).forEach(function(c) {
+    const r = riga(c.mese || 0, nomeDi(c));
+    r.sn += Number(c.lordo || 0); r.snNetto += Number(c.netto || 0); r.nSn++;
+  });
+  (esterni || []).forEach(function(c) {
+    const r = riga(meseEst(c), nomeDi(c));
+    r.ext += Number(c.lordo || 0); r.nExt++;
+  });
+  const chiavi = Object.keys(perMese).map(Number).sort(function(a, b) {
+    if (a === 0) return 1; if (b === 0) return -1; return b - a;
+  });
+  if (!chiavi.length) {
+    el.innerHTML = intestazione + '<div class="empty"><div class="empty-icon">📅</div><div class="empty-text">Nessun compenso nel ' + anno + '</div></div>';
+    return;
+  }
+  let totSnAnno = 0, totExtAnno = 0;
+  const cards = chiavi.map(function(m, idx) {
+    const righe = Object.keys(perMese[m]).sort(function(a, b) { return a.localeCompare(b); });
+    let tSn = 0, tSnNetto = 0, tExt = 0;
+    righe.forEach(function(n) { const r = perMese[m][n]; tSn += r.sn; tSnNetto += r.snNetto; tExt += r.ext; });
+    totSnAnno += tSn; totExtAnno += tExt;
+    const colId = 'riepilogo-mese-' + idx;
+    const titolo = m === 0 ? 'Mese non indicato' : mesi[m] + ' ' + anno;
+    const tabella = '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+      '<tr style="background:var(--bg);">' +
+        '<th style="padding:6px 8px;text-align:left;font-weight:600;">Allenatore</th>' +
+        '<th style="padding:6px 8px;text-align:right;font-weight:600;">SN lordo</th>' +
+        '<th style="padding:6px 8px;text-align:right;font-weight:600;">SN netto</th>' +
+        '<th style="padding:6px 8px;text-align:right;font-weight:600;">Altri lordo</th>' +
+        '<th style="padding:6px 8px;text-align:right;font-weight:600;">Totale</th>' +
+      '</tr>' +
+      righe.map(function(n) {
+        const r = perMese[m][n];
+        return '<tr style="border-top:1px solid var(--border);">' +
+          '<td style="padding:6px 8px;">' + n + '</td>' +
+          '<td style="padding:6px 8px;text-align:right;">' + (r.nSn ? eur(r.sn) : '—') + '</td>' +
+          '<td style="padding:6px 8px;text-align:right;color:var(--green);">' + (r.nSn ? eur(r.snNetto) : '—') + '</td>' +
+          '<td style="padding:6px 8px;text-align:right;color:var(--muted);">' + (r.nExt ? eur(r.ext) : '—') + '</td>' +
+          '<td style="padding:6px 8px;text-align:right;font-weight:600;">' + eur(r.sn + r.ext) + '</td>' +
+        '</tr>';
+      }).join('') +
+      '<tr style="border-top:2px solid var(--border);font-weight:700;">' +
+        '<td style="padding:6px 8px;">Totale mese</td>' +
+        '<td style="padding:6px 8px;text-align:right;">' + eur(tSn) + '</td>' +
+        '<td style="padding:6px 8px;text-align:right;color:var(--green);">' + eur(tSnNetto) + '</td>' +
+        '<td style="padding:6px 8px;text-align:right;">' + eur(tExt) + '</td>' +
+        '<td style="padding:6px 8px;text-align:right;">' + eur(tSn + tExt) + '</td>' +
+      '</tr></table>' +
+      (m === 0 ? '<div style="font-size:11px;color:var(--muted);margin-top:8px;">Compensi da altri soggetti senza mese di competenza né data di incasso.</div>' : '');
+    return '<div class="admin-card" style="margin-bottom:10px;cursor:pointer;" onclick="toggleCollapse(\'' + colId + '\',this)">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
+        '<div><div style="font-size:15px;font-weight:700;">' + titolo + '</div>' +
+        '<div style="font-size:11px;color:var(--muted);">' + righe.length + (righe.length === 1 ? ' allenatore' : ' allenatori') + '</div></div>' +
+        '<span id="arrow-' + colId + '" style="font-size:16px;transition:transform 0.2s;">▼</span>' +
+      '</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">' +
+        '<div style="background:var(--bg);border-radius:8px;padding:8px;text-align:center;"><div style="font-size:10px;color:var(--muted);">SuperbaNuoto</div><div style="font-size:14px;font-weight:700;">€' + tSn.toFixed(0) + '</div></div>' +
+        '<div style="background:var(--bg);border-radius:8px;padding:8px;text-align:center;"><div style="font-size:10px;color:var(--muted);">Altri</div><div style="font-size:14px;font-weight:700;">€' + tExt.toFixed(0) + '</div></div>' +
+        '<div style="background:var(--bg);border-radius:8px;padding:8px;text-align:center;"><div style="font-size:10px;color:var(--muted);">Totale</div><div style="font-size:14px;font-weight:700;">€' + (tSn + tExt).toFixed(0) + '</div></div>' +
+      '</div>' +
+      '<div id="' + colId + '" style="display:none;border-top:1px solid var(--border);margin-top:12px;padding-top:12px;overflow-x:auto;" onclick="event.stopPropagation()">' + tabella + '</div>' +
+    '</div>';
+  }).join('');
+  const totaleAnno = '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:14px;">' +
+    '<div class="stat-mini aqua"><div class="stat-mini-num">€' + totSnAnno.toFixed(0) + '</div><div class="stat-mini-label">SuperbaNuoto ' + anno + '</div></div>' +
+    '<div class="stat-mini"><div class="stat-mini-num">€' + totExtAnno.toFixed(0) + '</div><div class="stat-mini-label">Altri soggetti</div></div>' +
+    '<div class="stat-mini"><div class="stat-mini-num">€' + (totSnAnno + totExtAnno).toFixed(0) + '</div><div class="stat-mini-label">Totale</div></div>' +
+  '</div>';
+  el.innerHTML = intestazione + totaleAnno + cards;
+}
 
 window.addEventListener('DOMContentLoaded', async () => {
   const LOGO = 'https://rimborsi.superbanuoto.it/img/logo.png';
@@ -4982,14 +5089,19 @@ async function compensiAdminTab(tab) {
     const mesi = ['','Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
     const anniDisponibili = [anno-1, anno, anno+1];
     const seletoreAnnoHtml = '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">' +
-   '<div class="section-title" style="margin-bottom:0;">Riepilogo allenatori</div>' +
+   '<div class="section-title" style="margin-bottom:0;">' + (riepilogoVista === 'mesi' ? 'Riepilogo per mese' : 'Riepilogo allenatori') + '</div>' +
    '<div style="display:flex;align-items:center;gap:8px;">' +
    '<span style="font-size:13px;color:var(--muted);">Anno:</span>' +
    '<div style="display:flex;gap:4px;">' +
    anniDisponibili.map(a => '<button onclick="riepilogoAnnoSelezionato=' + a + ';compensiAdminTab(\'riepilogo\')" style="padding:6px 12px;border-radius:8px;border:1.5px solid ' + (a===anno?'var(--blue)':'var(--border)') + ';background:' + (a===anno?'var(--blue)':'white') + ';color:' + (a===anno?'white':'var(--text)') + ';font-weight:' + (a===anno?'700':'400') + ';font-size:13px;cursor:pointer;">' + a + '</button>').join('') +
    '</div></div></div>';
 
-    el.innerHTML = seletoreAnnoHtml +
+    if (riepilogoVista === 'mesi') {
+   renderRiepilogoMensile(el, vistaRiepilogoHtml() + seletoreAnnoHtml, tutti, esterni, allenatori, mesi, anno);
+   return;
+    }
+
+    el.innerHTML = vistaRiepilogoHtml() + seletoreAnnoHtml +
    (allenatori||[]).filter(al => (inOrganicoOggi(al.id, stagioniC, contrattiC) && !soloRimborsiStagione(al.id, stagioneCorrente(stagioniC), contrattiC)) || (tutti||[]).some(c => c.allenatore_id === al.id) || (esterni||[]).some(c => c.allenatore_id === al.id)).map((al, idx) => {
     const compAl = (tutti||[]).filter(c => c.allenatore_id === al.id).sort((a,b) => b.mese - a.mese);
     const compExt = (esterni||[]).filter(c => c.allenatore_id === al.id);
