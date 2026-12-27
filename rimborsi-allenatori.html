@@ -1163,70 +1163,104 @@ function vistaRiepilogoHtml() {
 }
 
 // Riepilogo per mese: solo compensi SUPERBA NUOTO, mai quelli di altri soggetti.
+let riepilogoMeseDati = null; // ultimi dati mostrati, usati dalla stampa
+
+const euroIT = function(v) { return '€' + Number(v || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+
+// La colonna IRPEF compare solo nei mesi in cui c'è una ritenuta IRPEF.
+function tabellaMeseHtml(gruppo) {
+  const cella = function(v, stile) { return '<td style="padding:6px 8px;text-align:right;' + (stile || '') + '">' + v + '</td>'; };
+  const titolo = function(t) { return '<th style="padding:6px 8px;text-align:right;font-weight:600;">' + t + '</th>'; };
+  const conIrpef = gruppo.tot.irpef > 0;
+  const importi = function(r) {
+    return cella(euroIT(r.lordo)) + cella(r.inps > 0 ? euroIT(r.inps) : '—') +
+      (conIrpef ? cella(r.irpef > 0 ? euroIT(r.irpef) : '—') : '') + cella(euroIT(r.netto), 'color:var(--green);');
+  };
+  return '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+    '<tr style="background:var(--bg);"><th style="padding:6px 8px;text-align:left;font-weight:600;">Allenatore</th>' +
+      titolo('Lordo') + titolo('INPS') + (conIrpef ? titolo('IRPEF') : '') + titolo('Netto') + '</tr>' +
+    gruppo.righe.map(function(r) {
+      return '<tr style="border-top:1px solid var(--border);"><td style="padding:6px 8px;">' + r.nome + '</td>' + importi(r) + '</tr>';
+    }).join('') +
+    '<tr style="border-top:2px solid var(--border);font-weight:700;"><td style="padding:6px 8px;">Totale mese</td>' + importi(gruppo.tot) + '</tr></table>';
+}
+
 function renderRiepilogoMensile(el, intestazione, tutti, allenatori, mesi, anno) {
   const nomi = {};
   (allenatori || []).forEach(function(a) { nomi[a.id] = (a.cognome || '') + ' ' + (a.nome || ''); });
-  const eur = function(v) { return '€' + Number(v || 0).toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+  const vuoto = function(nome) { return { nome: nome, lordo: 0, inps: 0, irpef: 0, netto: 0 }; };
+  const somma = function(t, c) { ['lordo', 'inps', 'irpef', 'netto'].forEach(function(k) { t[k] += Number(c[k] || 0); }); };
   const perMese = {};
   (tutti || []).forEach(function(c) {
     const m = c.mese || 0;
-    const nome = nomi[c.allenatore_id] || c.allenatore_nome || 'Non abbinato';
+    const nome = String(nomi[c.allenatore_id] || c.allenatore_nome || 'Non abbinato').replace(/</g, '&lt;');
     if (!perMese[m]) perMese[m] = {};
-    if (!perMese[m][nome]) perMese[m][nome] = { lordo: 0, netto: 0 };
-    perMese[m][nome].lordo += Number(c.lordo || 0);
-    perMese[m][nome].netto += Number(c.netto || 0);
+    if (!perMese[m][nome]) perMese[m][nome] = vuoto(nome);
+    somma(perMese[m][nome], { lordo: c.lordo, inps: c.ritenuta_inps, irpef: c.ritenuta_irpef, netto: c.netto });
   });
-  const chiavi = Object.keys(perMese).map(Number).sort(function(a, b) {
+  const totAnno = vuoto('');
+  const gruppi = Object.keys(perMese).map(Number).sort(function(a, b) {
     if (a === 0) return 1; if (b === 0) return -1; return b - a;
+  }).map(function(m) {
+    const righe = Object.values(perMese[m]).sort(function(a, b) { return a.nome.localeCompare(b.nome); });
+    const tot = vuoto('');
+    righe.forEach(function(r) { somma(tot, r); });
+    somma(totAnno, tot);
+    return { mese: m, titolo: m === 0 ? 'Mese non indicato' : mesi[m] + ' ' + anno, righe: righe, tot: tot };
   });
-  if (!chiavi.length) {
+  riepilogoMeseDati = { anno: anno, gruppi: gruppi, tot: totAnno };
+  if (!gruppi.length) {
     el.innerHTML = intestazione + '<div class="empty"><div class="empty-icon">📅</div><div class="empty-text">Nessun compenso SuperbaNuoto nel ' + anno + '</div></div>';
     return;
   }
+  const conta = function(n) { return n + (n === 1 ? ' allenatore' : ' allenatori'); };
   const riquadro = function(etichetta, valore) {
-    return '<div style="background:var(--bg);border-radius:8px;padding:8px;text-align:center;"><div style="font-size:10px;color:var(--muted);">' + etichetta + '</div><div style="font-size:14px;font-weight:700;">' + eur(valore) + '</div></div>';
+    return '<div style="background:var(--bg);border-radius:8px;padding:8px;text-align:center;"><div style="font-size:10px;color:var(--muted);">' + etichetta + '</div><div style="font-size:14px;font-weight:700;">' + euroIT(valore) + '</div></div>';
   };
-  let lordoAnno = 0, nettoAnno = 0;
-  const cards = chiavi.map(function(m, idx) {
-    const righe = Object.keys(perMese[m]).sort(function(a, b) { return a.localeCompare(b); });
-    let lordo = 0, netto = 0;
-    righe.forEach(function(n) { lordo += perMese[m][n].lordo; netto += perMese[m][n].netto; });
-    lordoAnno += lordo; nettoAnno += netto;
+  const cards = gruppi.map(function(g, idx) {
     const colId = 'riepilogo-mese-' + idx;
-    const titolo = m === 0 ? 'Mese non indicato' : mesi[m] + ' ' + anno;
-    const tabella = '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
-      '<tr style="background:var(--bg);">' +
-        '<th style="padding:6px 8px;text-align:left;font-weight:600;">Allenatore</th>' +
-        '<th style="padding:6px 8px;text-align:right;font-weight:600;">Lordo</th>' +
-        '<th style="padding:6px 8px;text-align:right;font-weight:600;">Netto</th>' +
-      '</tr>' +
-      righe.map(function(n) {
-        return '<tr style="border-top:1px solid var(--border);">' +
-          '<td style="padding:6px 8px;">' + n + '</td>' +
-          '<td style="padding:6px 8px;text-align:right;">' + eur(perMese[m][n].lordo) + '</td>' +
-          '<td style="padding:6px 8px;text-align:right;color:var(--green);">' + eur(perMese[m][n].netto) + '</td>' +
-        '</tr>';
-      }).join('') +
-      '<tr style="border-top:2px solid var(--border);font-weight:700;">' +
-        '<td style="padding:6px 8px;">Totale mese</td>' +
-        '<td style="padding:6px 8px;text-align:right;">' + eur(lordo) + '</td>' +
-        '<td style="padding:6px 8px;text-align:right;color:var(--green);">' + eur(netto) + '</td>' +
-      '</tr></table>';
     return '<div class="admin-card" style="margin-bottom:10px;cursor:pointer;" onclick="toggleCollapse(\'' + colId + '\',this)">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
-        '<div><div style="font-size:15px;font-weight:700;">' + titolo + '</div>' +
-        '<div style="font-size:11px;color:var(--muted);">' + righe.length + (righe.length === 1 ? ' allenatore' : ' allenatori') + '</div></div>' +
+        '<div><div style="font-size:15px;font-weight:700;">' + g.titolo + '</div>' +
+        '<div style="font-size:11px;color:var(--muted);">' + conta(g.righe.length) + '</div></div>' +
         '<span id="arrow-' + colId + '" style="font-size:16px;transition:transform 0.2s;">▼</span>' +
       '</div>' +
-      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">' + riquadro('Lordo', lordo) + riquadro('Netto', netto) + '</div>' +
-      '<div id="' + colId + '" style="display:none;border-top:1px solid var(--border);margin-top:12px;padding-top:12px;overflow-x:auto;" onclick="event.stopPropagation()">' + tabella + '</div>' +
+      '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">' + riquadro('Lordo', g.tot.lordo) + riquadro('INPS', g.tot.inps) + riquadro('Netto', g.tot.netto) + '</div>' +
+      '<div id="' + colId + '" style="display:none;border-top:1px solid var(--border);margin-top:12px;padding-top:12px;overflow-x:auto;" onclick="event.stopPropagation()">' + tabellaMeseHtml(g) +
+        '<button class="btn btn-sm btn-secondary" style="margin-top:12px;" onclick="stampaRiepilogoMensile(' + g.mese + ')">🖨️ Stampa PDF</button></div>' +
     '</div>';
   }).join('');
-  const totaleAnno = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px;">' +
-    '<div class="stat-mini aqua"><div class="stat-mini-num">€' + lordoAnno.toFixed(0) + '</div><div class="stat-mini-label">Lordo SuperbaNuoto ' + anno + '</div></div>' +
-    '<div class="stat-mini"><div class="stat-mini-num">€' + nettoAnno.toFixed(0) + '</div><div class="stat-mini-label">Netto SuperbaNuoto ' + anno + '</div></div>' +
-  '</div>';
+  const mini = function(classe, valore, etichetta) {
+    return '<div class="stat-mini' + classe + '"><div class="stat-mini-num">€' + valore.toFixed(0) + '</div><div class="stat-mini-label">' + etichetta + ' ' + anno + '</div></div>';
+  };
+  const totaleAnno = '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:14px;">' +
+    mini(' aqua', totAnno.lordo, 'Lordo') + mini('', totAnno.inps, 'INPS') + mini('', totAnno.netto, 'Netto') + '</div>' +
+    '<button class="btn btn-secondary" style="margin-bottom:14px;" onclick="stampaRiepilogoMensile()">🖨️ Stampa PDF di tutto il ' + anno + '</button>';
   el.innerHTML = intestazione + totaleAnno + cards;
+}
+
+// Senza mese stampa tutto l'anno mostrato.
+function stampaRiepilogoMensile(mese) {
+  const d = riepilogoMeseDati;
+  if (!d) return;
+  const annuale = mese === undefined;
+  const gruppi = annuale ? d.gruppi.slice().reverse() : d.gruppi.filter(function(g) { return g.mese === mese; });
+  if (!gruppi.length) return;
+  const w = window.open('', '_blank');
+  if (!w) { alert('Il browser ha bloccato la finestra di stampa: consenti i popup per questo sito e riprova.'); return; }
+  const titolo = 'Compensi SuperbaNuoto — ' + (annuale ? d.anno : gruppi[0].titolo);
+  const t = d.tot;
+  w.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>' + titolo + '</title>' +
+    '<style>:root{--bg:#f0f4fa;--border:#d5dbe6;--green:#00875A}body{font-family:Arial,sans-serif;padding:30px;color:#1a1a2e;max-width:800px;margin:0 auto}h1{color:#0055CC;font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 6px}.sub{color:#888;font-size:12px;margin-bottom:20px}.mese{margin-bottom:22px;break-inside:avoid}.tot{background:#0055CC;color:#fff;border-radius:8px;padding:12px 16px;font-size:13px;font-weight:700;display:flex;justify-content:space-between;break-inside:avoid}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}@media print{body{padding:0}.no-print{display:none}}</style></head><body>' +
+    '<img src="https://rimborsi.superbanuoto.it/img/logo-orizzontale.png" style="height:35px;margin-bottom:10px;">' +
+    '<h1>' + titolo + '</h1><div class="sub">Generato il ' + new Date().toLocaleDateString('it-IT') + '</div>' +
+    gruppi.map(function(g) { return '<div class="mese">' + (annuale ? '<h2>' + g.titolo + '</h2>' : '') + tabellaMeseHtml(g) + '</div>'; }).join('') +
+    (annuale ? '<div class="tot"><span>TOTALE ' + d.anno + '</span><span>Lordo ' + euroIT(t.lordo) + '</span><span>INPS ' + euroIT(t.inps) + '</span>' +
+      (t.irpef > 0 ? '<span>IRPEF ' + euroIT(t.irpef) + '</span>' : '') + '<span>Netto ' + euroIT(t.netto) + '</span></div>' : '') +
+    '<div class="no-print" style="margin-top:20px;"><button onclick="window.print()" style="padding:10px 24px;background:#0055CC;color:white;border:none;border-radius:8px;font-size:14px;cursor:pointer;">🖨️ Stampa / Salva PDF</button>' +
+    '<button onclick="window.close()" style="padding:10px 24px;background:#eee;border:none;border-radius:8px;font-size:14px;cursor:pointer;margin-left:8px;">Chiudi</button></div>' +
+    '</body></html>');
+  w.document.close();
 }
 
 window.addEventListener('DOMContentLoaded', async () => {
